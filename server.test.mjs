@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,access} from 'node:fs/promises';
+import {mkdtemp,rm,access,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -23,7 +23,13 @@ async function fixture(t,{render=async()=>({bytes:MP4}),ttlMs=60000,maxPending=2
   const cacheDir=await mkdtemp(join(tmpdir(),'wheel-renderer-test-'));
   const renders=[];let now=1700000000000;
   const server=createRendererServer({authToken:TOKEN,cacheDir,ttlMs,maxPending,rendererVersion,now:()=>now,...serverOptions,
-    render:async(job,options)=>{renders.push({job:clone(job),options});return render(job,options);}});
+    render:async(job,options)=>{renders.push({job:clone(job),options});return new Promise((resolve,reject)=>{
+      const abort=()=>reject(new Error('synthetic renderer cancelled'));
+      const finish=(callback,value)=>{options.signal.removeEventListener('abort',abort);callback(value);};
+      options.signal.addEventListener('abort',abort,{once:true});
+      if(options.signal.aborted)return abort();
+      Promise.resolve().then(()=>render(job,options)).then(value=>finish(resolve,value),error=>finish(reject,error));
+    });}});
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const origin=`http://127.0.0.1:${server.address().port}`;
   const request=(path,{authorized=true,headers={},...options}={})=>fetch(origin+path,{...options,headers:{...(authorized?{authorization:`Bearer ${TOKEN}`}:{}) ,...headers}});
@@ -32,8 +38,9 @@ async function fixture(t,{render=async()=>({bytes:MP4}),ttlMs=60000,maxPending=2
   const submit=async(body=INPUT)=>{const response=await post(body);assert.equal(response.status,202);const job=await response.json();assert.match(job.id,/^[a-f0-9]{64}$/);return job;};
   const complete=id=>eventually(async()=>{const job=await status(id);return job.status==='complete'?job:false;},'synthetic render did not complete');
   t.after(async()=>{
-    server.closeIdleConnections?.();server.closeAllConnections?.();
-    await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+    server.closeAllConnections?.();
+    if(server.shutdown)await server.shutdown();
+    else await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
     await rm(cacheDir,{recursive:true,force:true});
   });
   return {server,origin,cacheDir,renders,request,post,status,submit,complete,now:()=>now,advance(ms){now+=ms;}};
@@ -67,6 +74,7 @@ test('job validation rejects malformed rosters, identities, weights, URLs and un
     {...INPUT,entries:[{label:''}]},{...INPUT,entries:[{label:'   '}]},
     {...INPUT,entries:[{label:'x'.repeat(161)}]},{...INPUT,entries:[{label:'https://synthetic.invalid/image.png'}]},
     {...INPUT,entries:[{label:'bad\u0000name'}]},{...INPUT,entries:[{label:'line\nbreak'}]},
+    {...INPUT,entries:[{label:'bad\u202ename'}]},{...INPUT,entries:[{label:'\ud800'}]},
     {...INPUT,entries:[{label:'Name',url:'https://synthetic.invalid/'}]},
     {...INPUT,winnerIndex:-1},{...INPUT,winnerIndex:2},{...INPUT,winnerIndex:0.5},{...INPUT,winnerIndex:'1'},
     {...INPUT,roundNumber:0},{...INPUT,roundNumber:-1},{...INPUT,roundNumber:1.5},{...INPUT,roundNumber:'1'},
@@ -202,4 +210,38 @@ test('successful signature nonces cannot replay, including future-dated signatur
   f.advance(300001);
   const afterFiveMinutes=await replay();assert.equal(afterFiveMinutes.status,401);await afterFiveMinutes.arrayBuffer();
   assert.equal(f.renders.length,1,'a future timestamp must not regain replay authority before its signed validity expires');
+});
+
+test('a render deadline aborts the worker, removes incomplete video and releases a queued job',async t=>{
+  let started=0,aborted=false;
+  const f=await fixture(t,{serverOptions:{renderDeadlineMs:40},render:async(_job,{signal})=>{
+    if(++started===1)return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(new Error('synthetic abort'));},{once:true}));
+    return {bytes:MP4};
+  }});
+  const first=await f.submit(),second=await f.submit({...INPUT,roundNumber:2});
+  const failed=await eventually(async()=>{const value=await f.status(first.id);return value.status==='failed'?value:false;});
+  assert.equal(failed.error,'render_timeout');assert.equal(aborted,true);await f.complete(second.id);
+  await assert.rejects(()=>access(f.renders[0].options.outputPath));assert.equal(f.renders.length,2);
+});
+
+test('the internal renderer page requires its separate loopback token and is never a public demo or script directory',async t=>{
+  const f=await fixture(t),job=await f.submit();await f.complete(job.id);
+  for(const options of [{authorized:false},{},{headers:{'x-wheel-internal':TOKEN}}]){
+    const response=await f.request('/internal/wheel.html',options);assert.equal(response.status,404);await response.arrayBuffer();
+  }
+  const internal=await f.request('/internal/wheel.html',{authorized:false,headers:{'x-wheel-internal':f.renders[0].options.internalToken}});
+  assert.equal(internal.status,200);assert.match(internal.headers.get('content-security-policy'),/connect-src 'none'/);
+  const page=await internal.text();assert.match(page,/<canvas/);assert.ok(!page.includes(TOKEN));assert.ok(!page.includes(f.renders[0].options.internalToken));
+  for(const path of ['/','/public/wheel.html','/renderer.mjs','/server.mjs']){const response=await f.request(path);assert.equal(response.status,404);await response.arrayBuffer();}
+});
+
+test('the default cache fingerprint changes when the bundled template changes',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'wheel-template-test-')),wheelHtmlPath=join(directory,'wheel.html');
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  await writeFile(wheelHtmlPath,'<!doctype html><canvas>first synthetic template</canvas>');
+  const first=await fixture(t,{serverOptions:{rendererVersion:undefined,wheelHtmlPath}}),firstJob=await first.submit();await first.complete(firstJob.id);
+  await writeFile(wheelHtmlPath,'<!doctype html><canvas>second synthetic template</canvas>');
+  const second=await fixture(t,{serverOptions:{rendererVersion:undefined,wheelHtmlPath}}),secondJob=await second.submit();await second.complete(secondJob.id);
+  assert.notEqual(secondJob.id,firstJob.id,'a changed renderer template cannot silently reuse the prior visual artifact');
+  assert.notEqual((await first.status(firstJob.id)).rendererVersion,(await second.status(secondJob.id)).rendererVersion);
 });
