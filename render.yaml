@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: paypig-wheel-renderer
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: RENDER_PUBLIC_KEY
+        value: MCowBQYDK2VwAyEA83wwyNmghKtwGePzSsW7YyLGiUmrii+Zs+TXWsNJxYM=
+      - key: NODE_ENV
+        value: production

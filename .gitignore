@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+*.pem
+*.key
+*.mp4
+*.png
+*.log
+.private/
+cache/
+outputs/
+.DS_Store

@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0e10">
+<title>PayPig House wheel renderer</title>
+<style>
+  :root {
+    --room: #0e0e10;
+    --ivory: #f1e8da;
+    --dim: #bdb3a6;
+    --gold: #dca58a;
+    --gold-edge: #7d4c38;
+    --ink: #1d100a;
+    --chrome: 176px;      /* everything on the page except the wheel */
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    min-height: 100svh;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    padding: 10px 8px max(14px, env(safe-area-inset-bottom));
+    background: radial-gradient(75% 60% at 38% 30%, #29292c, #17171a 55%, var(--room)) var(--room);
+    color: var(--ivory);
+    font-family: "Avenir Next", "Segoe UI", Roboto, system-ui, sans-serif;
+    text-align: center;
+  }
+
+  h1 { margin: 0; font-size: 1.35rem; font-weight: 600; line-height: 1.8rem; }
+
+  #status { margin: 0; font-size: 1rem; line-height: 2rem; color: var(--dim); }
+  #status.win { font-size: 1.5rem; font-weight: 600; color: var(--ivory); }
+
+  #wheel {
+    display: block;
+    width: max(230px, min(100vw - 16px, (100svh - var(--chrome)) * 0.919, 640px));
+    aspect-ratio: 216 / 235;
+  }
+
+  #spin {
+    min-width: 200px;
+    min-height: 54px;
+    margin-top: 6px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--gold);
+    color: var(--ink);
+    box-shadow: 0 3px 0 var(--gold-edge);
+    font-family: inherit;
+    font-size: 1.15rem;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  #spin:active:enabled { transform: translateY(2px); box-shadow: 0 1px 0 var(--gold-edge); }
+  #spin:focus-visible { outline: 3px solid var(--ivory); outline-offset: 4px; }
+  #spin:disabled { background: #2d2c2f; color: var(--dim); box-shadow: 0 3px 0 #161617; cursor: default; }
+
+  @media (orientation: landscape) and (max-height: 520px) {
+    :root { --chrome: 30px; }
+    body { grid-template: 1fr auto 1fr / auto 240px; column-gap: 28px; justify-content: center; }
+    #wheel { grid-row: 1 / 4; }
+    h1 { align-self: end; }
+    #spin { align-self: start; }
+  }
+  html, body { width:720px; height:900px; min-height:900px; padding:0; overflow:hidden; }
+  body { align-content:center; }
+  #wheel { width:720px; height:784px; aspect-ratio:auto; }
+</style>
+</head>
+<body>
+<canvas id="wheel" role="img" aria-label="Saved wheel result"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // ================================================================ the module
+  // Original Claude shader, geometry and sprung-pointer physics.
+  // The caller supplies the saved winner; this page never chooses one.
+  function createWheel(canvas, slices, winnerIndex, roundNumber) {
+    const COUNT = slices.length, SLICE = 2 * Math.PI / COUNT;
+    const PEGS = COUNT * 3, GAP = 2 * Math.PI / PEGS;     // one peg on every slice edge, two between
+    const SECONDS = 18, RATE = 240;
+
+    // Shared by the drawing and the pointer physics. The wheel has radius 1.
+    const PEG_RING = 0.916, PEG_R = 0.012;
+    const PIVOT = 1.14, ARM = 0.234, ARM_WIDE = 0.045, ARM_TIP = 0.007;
+
+    const ease = u => { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u); };
+
+    // The turn that puts the middle of a slice exactly under the pointer.
+    const restingTurn = slot => -(slot + 0.5) * SLICE;
+
+    // ---------------------------------------------------------------- the motion
+    // Angles run clockwise, in radians. `travel` is the same for every spin. The small
+    // difference needed to reach the chosen slice is blended into the fast middle part
+    // by `trim`, so the slow ending never gives the result away.
+    const travel = [0], trim = [0];
+    const speed = t => {
+      const left = SECONDS - t;
+      return ease(t / 6.5) * 0.052 * left ** 1.5 * (1 + (left / 5.6) ** 2);
+    };
+    for (let i = 1; i <= SECONDS * RATE; i++) {
+      const t = (i - 0.5) / RATE;
+      travel.push(travel[i - 1] + speed(t) / RATE);
+      trim.push(trim[i - 1] + (t > 3 && t < 11 ? Math.sin((t - 3) / 8 * Math.PI) ** 2 / 4 / RATE : 0));
+    }
+
+    function plan(start, slot) {
+      const end = restingTurn(slot);
+      let extra = (end - start - travel[SECONDS * RATE]) % (2 * Math.PI);
+      if (extra < -Math.PI) extra += 2 * Math.PI;
+      if (extra >= Math.PI) extra -= 2 * Math.PI;
+      return { slot, end, start: end - travel[SECONDS * RATE] - extra, extra };
+    }
+
+    function turnAt(p, t) {
+      if (t >= SECONDS) return p.end;
+      const i = Math.floor(t * RATE), k = t * RATE - i;
+      const read = list => list[i] + (list[i + 1] - list[i]) * k;
+      const turn = p.start + read(travel) + p.extra * read(trim);
+      // Near the end each peg visibly holds the wheel back, then lets it slip past.
+      const drag = 0.5 * ease((7 - (SECONDS - t)) / 4);
+      return turn + drag / PEGS * Math.sin(PEGS * (turn - p.end));
+    }
+
+    // ---------------------------------------------------------------- the pointer
+    // A sprung arm. Pegs push it aside, and it snaps back when they slip off its tip.
+    let arm = 0, armSpeed = 0;
+
+    // The furthest back the arm can hang without passing through a peg.
+    function pegLimit(turn) {
+      let limit = -1;
+      const nearest = Math.round(-turn / GAP);
+      for (let k = nearest - 1; k <= nearest + 1; k++) {
+        const a = k * GAP + turn;
+        const x = PEG_RING * Math.sin(a), y = PIVOT - PEG_RING * Math.cos(a), d = Math.hypot(x, y);
+        if (d >= ARM + ARM_TIP + PEG_R) continue;
+        const half = ARM_WIDE + (ARM_TIP - ARM_WIDE) * Math.min(1, d / ARM) + PEG_R;
+        const clear = d <= ARM ? Math.asin(half / d) : Math.acos(Math.min(1, (d * d + ARM * ARM - half * half) / (2 * d * ARM)));
+        limit = Math.max(limit, Math.atan2(x, y) + clear);
+      }
+      return limit;
+    }
+
+    function stepArm(turn, dt) {
+      const before = arm;
+      armSpeed += (-6400 * arm - 44 * armSpeed) * dt;
+      arm += armSpeed * dt;
+      const limit = pegLimit(turn);
+      if (arm < limit) { arm = limit; armSpeed = Math.max(armSpeed, Math.min(30, (limit - before) / dt)); }
+      if (arm > 0.66) { arm = 0.66; armSpeed = -0.2 * Math.abs(armSpeed); }
+    }
+
+    // ---------------------------------------------------------------- the picture
+    const f = v => { const s = String(+v.toFixed(5)); return /[.e]/.test(s) ? s : s + '.0'; };
+    const VERTEX = `#version 300 es
+void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }`;
+
+    const FRAGMENT = `#version 300 es
+precision highp float;
+out vec4 outColor;
+uniform vec2 uRes, uArm;
+uniform float uTurn, uSweep, uFade, uGlow, uWin, uLod;
+uniform int uSamples;
+uniform vec3 uHue[${COUNT}];
+uniform sampler2D uNames;
+
+const float TAU = 6.2831853, SLICE = ${f(SLICE)}, GAP = ${f(GAP)};
+const float PEG_RING = ${f(PEG_RING)}, PEG_R = ${f(PEG_R)};
+const float PIVOT = ${f(PIVOT)}, ARM = ${f(ARM)}, ARM_WIDE = ${f(ARM_WIDE)}, ARM_TIP = ${f(ARM_TIP)};
+const float FACE_IN = 0.232, FACE_OUT = 0.870;
+
+const vec3 EYE = vec3(0.0, 0.15, 3.6);
+const vec3 KEY = normalize(vec3(-0.50, 0.62, 0.62));
+const vec3 FILL = normalize(vec3(0.75, 0.15, 0.62));
+const vec3 KEY_E = vec3(1.0, 0.91, 0.80) * 2.6;
+const vec2 CAST = KEY.xy / KEY.z;                     // sideways drift of light per unit of height
+const vec3 GOLD = vec3(0.960, 0.520, 0.385);          // rose gold
+const vec3 BRASS = vec3(0.980, 0.640, 0.330);
+const vec3 STEEL = vec3(0.150, 0.150, 0.160);         // blackened rim
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float grain(float x) { float i = floor(x); return mix(hash(vec2(i, 3.0)), hash(vec2(i + 1.0, 3.0)), smoothstep(0.0, 1.0, x - i)); }
+vec2 around(float a) { return vec2(sin(a), cos(a)); }
+float box(vec2 p, vec2 b) { vec2 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
+
+// The studio: a big warm softbox up and to the left, a cool strip on the right, a dark room.
+vec3 room(vec3 d, float rough) {
+  vec2 q = d.xy / max(d.z, 0.08);
+  float s = 0.05 + 1.1 * rough;
+  float soft = smoothstep(s, -s, box(q - vec2(-1.15, 1.35), vec2(0.75, 0.55)));
+  float strip = smoothstep(s, -s, box(q - vec2(2.1, -0.2), vec2(0.22, 1.5)));
+  float low = smoothstep(s, -s, box(q - vec2(0.2, -2.2), vec2(1.6, 0.25)));
+  float ring = smoothstep(0.50 + s, 0.50 - s, abs(length(q - vec2(-0.1, 0.35)) - 1.05));     // a big dim hoop overhead
+  float up = smoothstep(-0.7, 0.9, d.y);
+  return mix(vec3(0.018, 0.016, 0.016), vec3(0.17, 0.155, 0.14), up) + vec3(1.0, 0.88, 0.75) * 0.42 * ring
+       + vec3(1.0, 0.90, 0.78) * 2.6 * soft
+       + vec3(0.72, 0.80, 0.95) * 0.75 * strip + vec3(1.0, 0.66, 0.46) * 0.22 * low;
+}
+
+// Metal. t is the direction of the brushing and brush how strongly it shows.
+vec3 metal(vec3 f0, vec3 n, vec3 v, vec3 t, float rough, float brush, float lit) {
+  vec3 h = normalize(v + KEY), g = normalize(v + FILL);
+  float nl = max(dot(n, KEY), 0.0);
+  float spec = pow(max(dot(n, h), 0.0), mix(420.0, 14.0, sqrt(rough))) * mix(5.0, 0.7, sqrt(rough));
+  float a = dot(t, h), b = dot(t, g);
+  float streak = pow(max(1.0 - a * a, 0.0), 60.0) + 0.22 * pow(max(1.0 - b * b, 0.0), 80.0);
+  float fresnel = pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  return mix(f0, vec3(1.0), 0.5 * fresnel)
+       * (room(reflect(-v, n), rough) * mix(0.40, 1.0, lit) + KEY_E * lit * nl * (spec + brush * streak + 0.02));
+}
+
+float bead(float r, float c, float w) { float x = (r - c) / w; return w * sqrt(max(0.0, 1.0 - x * x)); }
+
+// Height of the turned parts above the face, by distance from the centre.
+float height(float r) {
+  if (r > 0.972) return 0.070 + bead(r, 0.986, 0.014);
+  if (r > 0.896) { float x = (r - 0.934) / 0.038; return 0.072 + 0.010 * (1.0 - x * x * x * x); }
+  if (r > FACE_OUT) return 0.076 + bead(r, 0.883, 0.013);
+  if (r > FACE_IN) return -0.05 * r * r;
+  if (r > 0.200) return 0.030 + bead(r, 0.216, 0.016);
+  if (r > 0.082) return 0.034 + 0.9 * (0.040 - r * r);
+  float g = (r - 0.054) / 0.0035;
+  return 0.084 + 0.016 * (1.0 - pow(r / 0.083, 10.0)) - 0.0025 * exp(-g * g);
+}
+
+float names(vec2 w) { return textureLod(uNames, vec2(0.5 + 0.5 * w.x, 0.5 - 0.5 * w.y), uLod).r; }
+
+float armShape(vec2 p, float swing, out vec2 local) {
+  vec2 axis = vec2(sin(swing), -cos(swing)), q = p - vec2(0.0, PIVOT);
+  local = vec2(dot(q, vec2(-axis.y, axis.x)), dot(q, axis));
+  float k = clamp(local.y / ARM, 0.0, 1.0);
+  return length(q - axis * ARM * k) - mix(ARM_WIDE, ARM_TIP, k);
+}
+
+float plate(vec2 p) { return box(p - vec2(0.0, 1.162), vec2(0.072, 0.040)) - 0.020; }
+
+// Key light left at p after the fixed pointer parts have blocked it. h is the drop below them.
+float underPointer(vec2 p, float swing, float h) {
+  vec2 l, q = p + CAST * h;
+  float s = 0.004 + 0.16 * h;
+  return smoothstep(-s, s, armShape(q, swing, l)) * smoothstep(-s, s, plate(p + CAST * (h + 0.01)));
+}
+
+// How dark the wall behind is at p. The wall itself is the page, showing through.
+float wallShade(vec2 p, float swing) {
+  float drop = smoothstep(-0.12, 0.17, length(p + CAST * 0.14) - 1.0);
+  float close = smoothstep(0.0, 0.10, length(p) - 1.0);
+  vec2 e = min(p - vec2(-1.08, -1.09), vec2(1.08, 1.26) - p);
+  return (1.0 - mix(0.14, 1.0, drop) * mix(0.45, 1.0, close) * mix(0.35, 1.0, underPointer(p, swing, 0.07)))
+       * smoothstep(0.0, 0.09, min(e.x, e.y));
+}
+
+vec3 wheel(vec2 p, float turn, float swing) {
+  float r = length(p);
+  vec2 er = p / max(r, 1e-4);
+  vec3 v = normalize(EYE - vec3(p, 0.0));
+  float a = atan(p.x, p.y) - turn;                    // clockwise, measured on the wheel
+  float z = height(r);
+  float slope = clamp((height(r + 0.0007) - height(r - 0.0007)) / 0.0014, -4.0, 4.0);
+  vec3 n = normalize(vec3(-slope * er, 1.0));
+  vec3 tangent = vec3(er.y, -er.x, 0.0), radial = vec3(er, 0.0);
+
+  // What stands between this point and the key light.
+  float lit = underPointer(p, swing, 0.135 - z);
+  vec2 toward = p + CAST * 0.5 * (0.135 - z);
+  float home = round((atan(toward.x, toward.y) - turn) / GAP);
+  vec2 reach = CAST * (0.135 - z);
+  for (float k = -1.0; k < 1.5; k += 1.0) {
+    vec2 q = PEG_RING * around((home + k) * GAP + turn) - p;
+    float along = clamp(dot(q, reach) / dot(reach, reach), 0.0, 1.0);
+    float s = 0.002 + 0.012 * along;
+    lit *= mix(0.16, 1.0, smoothstep(-s, s, length(q - reach * along) - PEG_R));
+  }
+
+  vec3 c;
+  if (r > 0.972 || (r > FACE_OUT && r <= 0.896)) {
+    c = metal(GOLD, n, v, tangent, 0.07, 0.10, lit);
+  } else if (r > 0.896) {
+    float fine = grain(r * 1400.0) - 0.5;
+    c = metal(STEEL * (1.0 + 0.35 * fine), n, v, normalize(tangent + vec3(0.0, 0.0, 0.06 * fine)), 0.30, 1.15, lit);
+    c *= mix(0.45, 1.0, smoothstep(0.0, 0.007, min(0.972 - r, r - 0.896)));
+  } else if (r > FACE_IN) {
+    // The coloured face sits in a recess, so the rim and the hub both shade it.
+    float deep = length(p + CAST * 0.088), core = length(p + CAST * 0.050);
+    lit *= 1.0 - smoothstep(FACE_OUT - 0.022, FACE_OUT + 0.016, deep);
+    lit *= smoothstep(FACE_IN - 0.020, FACE_IN + 0.012, core);
+    float corner = mix(0.42, 1.0, smoothstep(0.0, 0.050, FACE_OUT - r)) * mix(0.45, 1.0, smoothstep(0.0, 0.040, r - FACE_IN));
+
+    float s = mod(a, TAU) / SLICE, id = floor(s), part = s - id;
+    float edge = r * sin((part < 0.5 ? part : part - 1.0) * SLICE);       // sideways from the nearest rib
+    vec2 w = r * around(a);
+
+    // Sunray-brushed metal under deep coloured lacquer, like a watch dial.
+    float ray = grain(a * 190.0) * 0.6 + grain(a * 61.0) * 0.4 - 0.5;
+    vec3 t = normalize(radial + tangent * 0.22 * ray);
+    vec3 h = normalize(v + KEY), g = normalize(v + FILL);
+    float x = dot(t, h), y = dot(t, g);
+    float sun = pow(max(1.0 - x * x, 0.0), 26.0), sun2 = pow(max(1.0 - y * y, 0.0), 40.0);
+    float nl = max(dot(n, KEY), 0.0);
+    vec3 hue = uHue[int(id) % ${COUNT}] * (1.0 + 0.16 * ray);
+    float chosen = step(abs(id - uWin), 0.5);
+    float level = mix(1.0, mix(0.42, 1.55, chosen), uGlow);
+    c = hue * (KEY_E * lit * nl * (0.24 + 0.90 * sun) + vec3(0.80, 0.86, 1.0) * 0.34 * sun2 + 0.08) * corner;
+    c += 0.045 * room(reflect(-v, n), 0.10) * mix(0.3, 1.0, lit);
+
+    // A fine rose-gold line inset around each slice.
+    float inset = min(abs(edge), min(FACE_OUT - r, r - FACE_IN));
+    vec3 trim = metal(GOLD, vec3(0.0, 0.0, 1.0), v, t, 0.30, 0.55, lit) * corner;
+    c = mix(c, trim, smoothstep(0.0024, 0.0012, abs(inset - 0.030)));
+
+    // Raised ivory names.
+    vec2 light = around(a - atan(p.x, p.y) + atan(CAST.x, CAST.y));       // key direction on the wheel
+    float ink = names(w), under = names(w + light * 0.011), bevel = names(w - light * 0.0028) - names(w + light * 0.0028);
+    c *= 1.0 - 0.62 * under * (1.0 - ink);
+    vec3 ivory = vec3(0.95, 0.86, 0.72) * (KEY_E * nl * mix(0.15, 0.36, lit) + 0.10) * mix(0.75, 1.0, corner);
+    c = mix(c, ivory * (1.0 + 0.55 * bevel), ink);
+    c *= level;
+
+    // Half-round ribs between the slices, with their own thin shadows.
+    float over = edge + dot(CAST, tangent.xy) * 0.010;
+    c *= mix(0.45, 1.0, smoothstep(0.004, 0.010, abs(over)));
+    if (abs(edge) < 0.0062) {
+      float u = edge / 0.0062;
+      c = metal(GOLD, normalize(vec3(tangent.xy * u * 1.3, 1.0)), v, radial, 0.14, 0.12, lit) * mix(0.6, 1.0, corner);
+    }
+  } else if (r > 0.200) {
+    c = metal(GOLD, n, v, tangent, 0.10, 0.10, lit);
+  } else if (r > 0.082) {
+    float fine = grain(r * 1400.0) - 0.5;
+    lit *= mix(0.25, 1.0, smoothstep(0.070, 0.095, length(p + CAST * 0.045)));
+    c = metal(STEEL * (1.0 + 0.35 * fine), n, v, tangent, 0.28, 1.15, lit);
+    c *= mix(0.4, 1.0, smoothstep(0.0, 0.010, min(0.200 - r, r - 0.082)));
+  } else {
+    float fine = grain(r * 1400.0) - 0.5;
+    c = metal(GOLD * (1.0 + 0.25 * fine), n, v, tangent, 0.20, 0.85, 1.0);
+  }
+
+  // Pegs stand toward the viewer, so perspective leans them slightly outward.
+  vec2 spoke = around(round(a / GAP) * GAP + turn), foot = p - PEG_RING * spoke;
+  float up = dot(foot, spoke);
+  vec2 head = foot - spoke * 0.021;
+  if (length(head) < PEG_R) {
+    vec2 u = head / PEG_R;
+    c = metal(BRASS, normalize(vec3(u, 0.35 + sqrt(1.0 - dot(u, u)))), v, vec3(0.0), 0.10, 0.0, 1.0);
+  } else if (length(foot - spoke * clamp(up, 0.0, 0.021)) < PEG_R) {
+    float side = dot(foot, vec2(spoke.y, -spoke.x)) / PEG_R;
+    vec3 m = vec3(vec2(spoke.y, -spoke.x) * side - spoke * sqrt(max(0.0, 1.0 - side * side)), 0.25);
+    c = metal(BRASS, normalize(m), v, vec3(0.0), 0.16, 0.0, lit) * 0.8;
+  }
+  return c;
+}
+
+// Returns colour with a flag of 1 for solid parts, or the depth of shadow (as a negative) for the wall.
+vec4 scene(vec2 p, float turn, float swing) {
+  bool solid = dot(p, p) < 1.0;
+  vec3 c = solid ? wheel(p, turn, swing) : vec3(0.0);
+  vec3 v = normalize(EYE - vec3(p, 0.1));
+
+  // The fixed mount.
+  float m = plate(p);
+  if (m < 0.0) {
+    solid = true;
+    vec2 g = vec2(plate(p + vec2(0.001, 0.0)) - m, plate(p + vec2(0.0, 0.001)) - m) / 0.001;
+    float rim = smoothstep(-0.012, 0.0, m);
+    vec2 l;
+    float lit = smoothstep(-0.006, 0.006, armShape(p + CAST * 0.022, swing, l));
+    c = metal(m > -0.0045 ? GOLD : STEEL, normalize(vec3(g * rim * 1.2, 1.0)), v, vec3(1.0, 0.0, 0.0), 0.22, 0.6, mix(0.2, 1.0, lit));
+  }
+
+  // The pointer: a faceted rose-gold blade on a steel pin.
+  vec2 local;
+  float d = armShape(p, swing, local);
+  if (d < 0.0) {
+    solid = true;
+    vec2 across = vec2(cos(swing), sin(swing)), q = p - vec2(0.0, PIVOT);
+    float side = clamp(local.x / 0.0025, -1.0, 1.0), rim = smoothstep(-0.005, 0.0, d);
+    vec3 n = normalize(vec3(across * side * (0.30 + 0.9 * rim), 1.0));
+    float fine = grain(local.x * 1500.0) - 0.5;
+    vec3 along = vec3(across.y, -across.x, 0.25 * fine);
+    c = metal(GOLD * (1.0 + 0.12 * fine), n, v, normalize(along), 0.16, 0.30, 1.0);
+    c *= 0.80 + 0.55 * smoothstep(0.0, 0.30, local.y);
+    float pin = length(q);
+    c *= mix(0.35, 1.0, smoothstep(0.018, 0.026, length(q + CAST * 0.006)));
+    if (pin < 0.019) c = metal(vec3(0.62, 0.62, 0.64), normalize(vec3(q / 0.019 * 0.9, 0.6)), v, vec3(0.0), 0.14, 0.0, 1.0);
+  }
+  return solid ? vec4(c, 1.0) : vec4(0.0, 0.0, 0.0, -wallShade(p, swing));
+}
+
+vec3 film(vec3 c) {
+  c *= 1.15;
+  return clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + 7.0 * uTurn);
+  vec3 sum = vec3(0.0);
+  float solid = 0.0, shade = 0.0, total = 0.0;
+  for (int i = 0; i < uSamples; i++) {
+    float k = (float(i) + jitter) / float(uSamples);
+    vec2 px = gl_FragCoord.xy + fract(vec2(0.754878, 0.569840) * float(i) + 0.5) - 0.5;
+    vec2 p = (px - 0.5 * uRes) / uRes.x * 2.16 + vec2(0.0, 0.085);
+    vec4 c = scene(p, uTurn - uSweep * k, mix(uArm.x, uArm.y, k));     // blur trails behind, never ahead
+    float w = exp(-uFade * k);
+    total += w;
+    if (c.a > 0.0) { sum += w * film(c.rgb); solid += w; } else shade -= w * c.a;
+  }
+  vec3 c = pow(sum / max(solid, 1e-4), vec3(1.0 / 2.2)) + (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+  solid /= total;
+  outColor = vec4(c * solid, solid + shade / total);
+}`;
+
+    // The original curved typography, with bounded grapheme-safe fitting.
+    const displayLabels = [], fontSizes = [];
+    const segmenter = typeof Intl.Segmenter === 'function'
+      ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+    const graphemes = value => segmenter ? [...segmenter.segment(value)].map(part => part.segment) : Array.from(value);
+    function nameArt() {
+      const art = document.createElement('canvas'), R = 1024, base = 0.605 * R;
+      art.width = art.height = 2 * R;
+      const c = art.getContext('2d');
+      if (!c) throw new Error('Canvas 2D is unavailable');
+      c.fillStyle = '#000'; c.fillRect(0, 0, 2 * R, 2 * R);
+      c.fillStyle = '#fff'; c.textAlign = 'center'; c.translate(R, R);
+      slices.forEach(({ name }, slot) => {
+        const font = size => `600 ${size}px "Avenir Next", "Segoe UI", Roboto, system-ui, sans-serif`;
+        const room = Math.max(1, (SLICE - Math.min(0.17, SLICE * 0.22)) * base);
+        let shown = COUNT > 16 ? `${slot + 1} ${name}` : name;
+        c.font = font(180);
+        let size = Math.max(24, Math.min(180, Math.floor(180 * room / Math.max(1, c.measureText(shown).width))));
+        c.font = font(size);
+        if (c.measureText(shown).width > room) {
+          const prefix = COUNT > 16 ? `${slot + 1} ` : '';
+          const parts = graphemes(name);
+          while (parts.length && c.measureText(prefix + parts.join('') + '…').width > room) parts.pop();
+          shown = parts.length ? prefix + parts.join('') + '…' : String(slot + 1);
+          size = Math.max(1, Math.min(size, Math.floor(size * room / Math.max(1, c.measureText(shown).width))));
+          c.font = font(size);
+        }
+        displayLabels.push(shown); fontSizes.push(size);
+        const parts = graphemes(shown), width = c.measureText(shown).width;
+        let prior = '';
+        for (const letter of parts) {
+          const next = prior + letter;
+          const x = c.measureText(next).width - c.measureText(letter).width / 2 - width / 2;
+          c.save(); c.rotate((slot + 0.5) * SLICE + x / base);
+          c.fillText(letter, 0, -base); c.restore(); prior = next;
+        }
+      });
+      return art;
+    }
+
+    const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
+    if (!gl) throw new Error('WebGL 2 is not available');
+    let at = null;
+
+    function build() {
+      const program = gl.createProgram();
+      for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]]) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(shader));
+      }
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || 'WebGL program could not link');
+      gl.useProgram(program);
+      at = name => gl.getUniformLocation(program, name);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, nameArt());
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.uniform3fv(at('uHue'), slices.flatMap(s => [1, 3, 5].map(i => (parseInt(s.colour.slice(i, i + 2), 16) / 255) ** 2.2)));
+      resize();
+    }
+
+    function resize() {
+      canvas.width = 720; canvas.height = 784;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    // Absolute video time: the original 18-second physics is mapped to 17.5s,
+    // leaving the final half-second for the original winner glow and hold.
+    const FPS = 30, DURATION = 18, MOTION_END = 17.5, GLOW_SECONDS = 0.35;
+    const spinPlan = Object.freeze(plan(restingTurn(0), winnerIndex));
+    const armAtMs = new Float64Array(SECONDS * 1000 + 1);
+    for (let ms = 1; ms < armAtMs.length; ms++) {
+      stepArm(turnAt(spinPlan, ms / 1000), 0.001);
+      armAtMs[ms] = arm;
+    }
+    arm = armSpeed = 0;
+    const originalTime = seconds => Math.min(SECONDS, seconds * SECONDS / MOTION_END);
+    const armAt = t => armAtMs[Math.max(0, Math.min(armAtMs.length - 1, Math.floor(t * 1000)))];
+    const pointerIndexAt = turn => Math.floor(((-turn % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI)) / SLICE) % COUNT;
+
+    function renderAt(seconds) {
+      if (!Number.isFinite(seconds) || seconds < 0 || seconds > DURATION) throw new RangeError('Frame time must be between 0 and 18 seconds');
+      if (gl.isContextLost()) throw new Error('WebGL context was lost');
+      const moving = seconds < MOTION_END, sourceTime = originalTime(seconds);
+      const previousTime = moving ? originalTime(Math.max(0, seconds - 1 / FPS)) : sourceTime;
+      const turn = turnAt(spinPlan, sourceTime), previousTurn = turnAt(spinPlan, previousTime);
+      const currentArm = moving ? armAt(sourceTime) : 0, previousArm = moving ? armAt(previousTime) : 0;
+      const step = Math.max(0, Math.min(0.4, turn - previousTurn)), fast = ease(step / 0.15);
+      const sweep = step * (0.8 + 1.2 * fast), samples = moving ? 14 : 16;
+      const glow = moving ? 0 : ease(Math.min(1, (seconds - MOTION_END) / GLOW_SECONDS));
+      gl.uniform2f(at('uRes'), canvas.width, canvas.height);
+      gl.uniform1f(at('uTurn'), turn % (2 * Math.PI));
+      gl.uniform1f(at('uFade'), 2.2 * fast); gl.uniform1f(at('uSweep'), sweep);
+      gl.uniform2f(at('uArm'), currentArm, previousArm);
+      gl.uniform1f(at('uGlow'), glow); gl.uniform1f(at('uWin'), moving ? -1 : winnerIndex);
+      gl.uniform1i(at('uSamples'), samples);
+      gl.uniform1f(at('uLod'), Math.max(0, Math.log2(Math.max(1600 / canvas.width, sweep / samples * 660))));
+      gl.drawArrays(gl.TRIANGLES, 0, 3); gl.finish();
+      const winnerCenterAngle = spinPlan.end + (winnerIndex + 0.5) * SLICE;
+      return Object.freeze({ seconds, sourceTime, turn, previousTurn, arm: currentArm, previousArm,
+        moving, glow, samples, winnerIndex: moving ? null : winnerIndex,
+        pointerIndex: pointerIndexAt(turn), winnerCenterAngle });
+    }
+
+    build();
+    canvas.addEventListener('webglcontextlost', event => event.preventDefault());
+    const metadata = Object.freeze({ rendererVersion: 'claude-wheel-v1', width: 720, height: 784,
+      durationMs: 18000, fps: FPS, sourceMotionDurationMs: 18000, motionDurationMs: 17500,
+      finalHoldMs: 500, glowCompleteAtMs: 17850, entryCount: COUNT, winnerIndex, roundNumber,
+      labels: Object.freeze(slices.map(slice => slice.name)), displayLabels: Object.freeze([...displayLabels]),
+      fontSizes: Object.freeze([...fontSizes]), fixedMovingSamples: 14,
+      winnerCenterAngle: spinPlan.end + (winnerIndex + 0.5) * SLICE });
+    renderAt(0);
+    return Object.freeze({ ready: true, renderAt, renderFrame: renderAt, metadata });
+  }
+
+  // Service input is injected before navigation. Labels are literal canvas
+  // text and are never interpolated into HTML, shader source or script code.
+  window.__WHEEL_READY__ = false;
+  window.__WHEEL_ERROR__ = null;
+  const colours = ['#7c0f22', '#80500f', '#412078', '#123b7c', '#0b5836', '#8c3310', '#0b535e', '#6b1748'];
+  function inputForRenderer(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+      || Object.keys(raw).some(key => !['entries', 'winnerIndex', 'roundNumber'].includes(key))) throw new TypeError('Unsupported renderer input');
+    if (!Array.isArray(raw.entries) || raw.entries.length < 1 || raw.entries.length > 50) throw new RangeError('The renderer needs 1–50 ordered labels');
+    const entries = raw.entries.map((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).length !== 1
+        || !Object.hasOwn(entry, 'label') || typeof entry.label !== 'string' || !entry.label.trim()
+        || [...entry.label].length > 160 || Array.from(entry.label).some(c => c.codePointAt(0) < 32 || c.codePointAt(0) === 127)) throw new TypeError('Every entry needs a bounded literal label');
+      return Object.freeze({ name: entry.label, colour: colours[index % colours.length] });
+    });
+    if (!Number.isInteger(raw.winnerIndex) || raw.winnerIndex < 0 || raw.winnerIndex >= entries.length) throw new RangeError('The saved winner index is invalid');
+    const roundNumber = raw.roundNumber ?? 1;
+    if (!Number.isSafeInteger(roundNumber) || roundNumber < 1) throw new RangeError('The round number is invalid');
+    return Object.freeze({ entries: Object.freeze(entries), winnerIndex: raw.winnerIndex, roundNumber });
+  }
+  (async () => {
+    try {
+      const input = inputForRenderer(window.__WHEEL_INPUT__);
+      if (document.fonts?.ready) await document.fonts.ready;
+      const canvas = document.getElementById('wheel');
+      canvas.setAttribute('aria-label', `Wheel with ${input.entries.length} joined names. Saved winner ${input.winnerIndex + 1}.`);
+      const renderer = createWheel(canvas, input.entries, input.winnerIndex, input.roundNumber);
+      window.wheelRenderer = renderer;
+      window.renderAt = renderer.renderAt;
+      window.__WHEEL_READY__ = true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Wheel renderer could not initialize';
+      window.__WHEEL_ERROR__ = message;
+      window.wheelRenderer = Object.freeze({ ready: false, error: message });
+    }
+  })();
+})();
+</script>
+</body>
+</html>
