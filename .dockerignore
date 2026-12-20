@@ -4,5 +4,7 @@
 !server.mjs
 !renderer.mjs
 !coordinator.mjs
+!fast/
+!fast/**
 !public/
 !public/**

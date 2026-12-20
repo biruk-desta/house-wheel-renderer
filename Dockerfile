@@ -17,6 +17,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
     && npm cache clean --force
 
 COPY --chown=node:node server.mjs renderer.mjs coordinator.mjs ./
+COPY --chown=node:node fast/ ./fast/
 COPY --chown=node:node public/ ./public/
 USER node
 EXPOSE 10000

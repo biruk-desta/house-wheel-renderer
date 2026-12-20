@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pipeline } from 'node:stream/promises';
-import { renderWheelVideo, RENDERER_VERSION } from './renderer.mjs';
+import { renderWheelVideo, RENDERER_VERSION, rendererAssetFingerprint } from './renderer.mjs';
 import { createSegmentCoordinator, MAX_PART_BYTES, validateSegmentOrigins } from './coordinator.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -143,7 +143,7 @@ export function createRendererServer({
   chmodSync(directory, 0o700);
   if (rendererVersion === undefined) {
     const versionHash = createHash('sha256').update(RENDERER_VERSION).update(readFileSync(join(HERE, 'renderer.mjs')))
-      .update(readFileSync(join(HERE, 'coordinator.mjs')));
+      .update(readFileSync(join(HERE, 'coordinator.mjs'))).update(rendererAssetFingerprint());
     try { versionHash.update(readFileSync(wheelHtmlPath)); }
     catch (error) { if (render === renderWheelVideo) throw new Error('wheel_template_unavailable'); versionHash.update('injected-test-renderer'); }
     rendererVersion = versionHash.digest('hex');
@@ -151,7 +151,7 @@ export function createRendererServer({
   if (typeof rendererVersion !== 'string' || !rendererVersion) throw new Error('invalid_renderer_version');
   const authHash = authToken ? createHash('sha256').update(authToken).digest() : null;
   const browserToken = randomBytes(32).toString('hex');
-  const renderJob = peers ? createSegmentCoordinator({ ...coordinatorOptions, origins: peers, internalToken, rendererVersion, renderLocal: render }) : render;
+  const renderJob = peers ? createSegmentCoordinator({ pollIntervalMs: 1000, ...coordinatorOptions, origins: peers, internalToken, rendererVersion, renderLocal: render }) : render;
   const nonces = new Map();
   const jobs = new Map();
   const queue = [];

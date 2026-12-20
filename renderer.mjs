@@ -1,7 +1,11 @@
 import { spawn } from 'node:child_process';
 import { chmod, rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
-export const RENDERER_VERSION = 'wheel-mp4-v1';
+export const RENDERER_VERSION = 'wheel-mp4-v2-cached-cpu';
 export const VIDEO = Object.freeze({ width: 720, height: 784, viewportHeight: 900, fps: 30, duration: 18 });
 
 export function wheelFrameRange(frameStart = 0, frameCount = VIDEO.fps * VIDEO.duration) {
@@ -90,7 +94,7 @@ async function writeFrame(stream, png, signal) {
 }
 
 /** Renders only the bundled, network-isolated wheel. The winner is supplied; rendering never draws one. */
-export async function renderWheelVideo(job, {
+export async function renderWebGLWheelVideo(job, {
   signal, outputPath, origin, internalToken, maxBytes = 45 * 1024 * 1024,
   deadlineMs = 30 * 60 * 1000,
   frameStart = 0, frameCount = VIDEO.fps * VIDEO.duration,
@@ -194,5 +198,43 @@ export async function renderWheelVideo(job, {
     signal?.removeEventListener('abort', cancel);
     parentSignal?.removeEventListener('abort', parentAbort);
     await browser?.close().catch(() => {});
+  }
+}
+
+// Every runtime source, font, baked material and dependency lock binds the cache identity.
+export function rendererAssetFingerprint() {
+  const hash = createHash('sha256');
+  const walk = (directory, prefix = '') => {
+    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      const name = prefix + entry.name, path = join(directory, entry.name);
+      if (entry.isDirectory()) walk(path, name + '/');
+      else if (entry.isFile()) hash.update(name).update('\0').update(readFileSync(path)).update('\0');
+      else throw new Error('invalid_renderer_asset');
+    }
+  };
+  walk(fileURLToPath(new URL('./fast/', import.meta.url)));
+  hash.update(readFileSync(new URL('./package-lock.json', import.meta.url)));
+  return hash.digest('hex');
+}
+
+/** Adapts Claude's deterministic CPU compositor to the existing authenticated queue. */
+export async function renderWheelVideo(job, options = {}) {
+  const { outputPath, origin, internalToken, maxBytes = 45 * 1024 * 1024, deadlineMs = 30 * 60 * 1000,
+    frameStart = 0, frameCount = VIDEO.fps * VIDEO.duration, ffmpegPath, ffprobePath } = options;
+  if (!job?.input || !outputPath || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin || '') || !internalToken) throw new Error('invalid_renderer_context');
+  if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 30 * 60 * 1000) throw new Error('invalid_render_deadline');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('invalid_video_size_limit');
+  const range = wheelFrameRange(frameStart, frameCount);
+  const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(deadlineMs)]);
+  signal.throwIfAborted();
+  try {
+    const { renderVideo } = await import('./fast/render.mjs');
+    await renderVideo({ ...job.input, outputPath, frameStart: range.frameStart, frameCount: range.frameCount, signal, ffmpegPath });
+    const metadata = await probeWheelVideo(outputPath, { signal, frameCount: range.frameCount, maxBytes, ffprobePath });
+    await chmod(outputPath, 0o600);
+    return { ...metadata, path: outputPath, bytes: undefined, frameStart: range.frameStart };
+  } catch (error) {
+    await rm(outputPath, { force: true }).catch(() => {});
+    throw error;
   }
 }
