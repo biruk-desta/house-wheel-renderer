@@ -3,5 +3,6 @@
 !package-lock.json
 !server.mjs
 !renderer.mjs
+!coordinator.mjs
 !public/
 !public/**

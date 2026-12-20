@@ -7,13 +7,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { renderWheelVideo, RENDERER_VERSION } from './renderer.mjs';
+import { createSegmentCoordinator, MAX_PART_BYTES, validateSegmentOrigins } from './coordinator.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_VIDEO_BYTES = 45 * 1024 * 1024;
 const SIGNATURE_WINDOW_MS = 5 * 60 * 1000;
 const MAX_NONCES = 10_000;
-const URL_LABEL = /(?:\b(?:https?|ftp|file|data|javascript|mailto):|www\.|(?:^|\s)\/\/|\b(?:t\.me|telegram\.me)\/|(?:^|\s)(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,63}(?:[\s/:?#]|$)|(?:^|\s)(?:\d{1,3}\.){3}\d{1,3}(?:[\s/:]|$))/iu;
 
 export class RequestError extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
@@ -35,7 +35,7 @@ export function normalizeJobInput(raw) {
       throw new RequestError(400, 'invalid_label');
     }
     const label = entry.label.normalize('NFC').trim().replace(/\s+/gu, ' ');
-    if (!label || Array.from(label).length > 160 || URL_LABEL.test(label)) {
+    if (!label || Array.from(label).length > 160) {
       throw new RequestError(400, 'invalid_label');
     }
     return Object.freeze({ label });
@@ -45,8 +45,18 @@ export function normalizeJobInput(raw) {
   return Object.freeze({ entries: Object.freeze(entries), winnerIndex: raw.winnerIndex, roundNumber });
 }
 
-export function jobDigest(input, rendererVersion = RENDERER_VERSION) {
-  return createHash('sha256').update(JSON.stringify({ rendererVersion, input })).digest('hex');
+export function jobDigest(input, rendererVersion = RENDERER_VERSION, segmentIndex = null) {
+  return createHash('sha256').update(JSON.stringify({ rendererVersion, mode: segmentIndex === null ? 'full' : `segment-${segmentIndex}`, input })).digest('hex');
+}
+
+export function videoSpecFor(segmentIndex = null) {
+  if (segmentIndex === undefined || segmentIndex === null || segmentIndex === '') segmentIndex = null;
+  else if (segmentIndex === '1' || segmentIndex === 1) segmentIndex = 1;
+  else if (segmentIndex === '2' || segmentIndex === 2) segmentIndex = 2;
+  else throw new Error('invalid_segment_index');
+  return Object.freeze({ segmentIndex, startFrame: segmentIndex === null ? 0 : segmentIndex * 180,
+    frameCount: segmentIndex === null ? 540 : 180, frames: segmentIndex === null ? 540 : 180,
+    width: 720, height: 784, fps: 30, durationSeconds: segmentIndex === null ? 18 : 6, mime: 'video/mp4' });
 }
 
 function json(res, status, value, extraHeaders = {}) {
@@ -99,8 +109,17 @@ export function createRendererServer({
   maxCacheBytes = 128 * 1024 * 1024,
   renderDeadlineMs = 30 * 60 * 1000,
   rendererVersion,
+  segmentIndex = null,
+  segmentOrigins,
+  internalToken,
+  coordinatorOptions = {},
   wheelHtmlPath = join(HERE, 'public', 'wheel.html'),
 } = {}) {
+  const videoSpec = videoSpecFor(segmentIndex);
+  segmentIndex = videoSpec.segmentIndex;
+  const peers = segmentOrigins === undefined ? null : validateSegmentOrigins(segmentOrigins);
+  if (segmentIndex !== null && (peers || publicKey || !authToken || (internalToken !== undefined && internalToken !== authToken))) throw new Error('invalid_segment_authentication');
+  if (peers && (!publicKey || authToken)) throw new Error('coordinator_requires_signature_authentication');
   if (authToken !== undefined && (typeof authToken !== 'string' || !authToken || /\s/u.test(authToken))) throw new Error('invalid_auth_token');
   let signingKey;
   if (publicKey !== undefined) {
@@ -123,14 +142,16 @@ export function createRendererServer({
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
   if (rendererVersion === undefined) {
-    const versionHash = createHash('sha256').update(RENDERER_VERSION).update(readFileSync(join(HERE, 'renderer.mjs')));
+    const versionHash = createHash('sha256').update(RENDERER_VERSION).update(readFileSync(join(HERE, 'renderer.mjs')))
+      .update(readFileSync(join(HERE, 'coordinator.mjs')));
     try { versionHash.update(readFileSync(wheelHtmlPath)); }
     catch (error) { if (render === renderWheelVideo) throw new Error('wheel_template_unavailable'); versionHash.update('injected-test-renderer'); }
     rendererVersion = versionHash.digest('hex');
   }
   if (typeof rendererVersion !== 'string' || !rendererVersion) throw new Error('invalid_renderer_version');
   const authHash = authToken ? createHash('sha256').update(authToken).digest() : null;
-  const internalToken = randomBytes(32).toString('hex');
+  const browserToken = randomBytes(32).toString('hex');
+  const renderJob = peers ? createSegmentCoordinator({ ...coordinatorOptions, origins: peers, internalToken, rendererVersion, renderLocal: render }) : render;
   const nonces = new Map();
   const jobs = new Map();
   const queue = [];
@@ -187,9 +208,9 @@ export function createRendererServer({
     }
   }
   function view(job) {
-    const result = { id: job.id, status: job.status, rendererVersion, createdAt: job.createdAt };
+    const result = { id: job.id, status: job.status, rendererVersion, createdAt: job.createdAt, ...videoSpec, videoSpec };
     if (job.finishedAt !== undefined) result.expiresAt = job.finishedAt + ttlMs;
-    if (job.status === 'complete') Object.assign(result, { bytes: job.bytes, mime: 'video/mp4', durationSeconds: 18 });
+    if (job.status === 'complete') result.bytes = job.bytes;
     if (job.status === 'failed') result.error = job.error;
     return result;
   }
@@ -209,27 +230,28 @@ export function createRendererServer({
       timeout.unref?.();
     });
     try {
-      renderTask = Promise.resolve().then(() => render(job, {
-          signal: controller.signal, outputPath: job.outputPath, origin, internalToken,
-          deadlineMs: renderDeadlineMs, maxBytes: MAX_VIDEO_BYTES,
+      renderTask = Promise.resolve().then(() => renderJob(job, {
+          signal: controller.signal, outputPath: job.outputPath, origin, internalToken: browserToken,
+          deadlineMs: renderDeadlineMs, maxBytes: segmentIndex === null ? MAX_VIDEO_BYTES : MAX_PART_BYTES,
+          frameStart: videoSpec.startFrame, frameCount: videoSpec.frameCount,
         }));
       const result = await Promise.race([renderTask, deadline]);
       if (controller.signal.aborted || stopping) throw new Error('render_cancelled');
       const bytes = Buffer.isBuffer(result) ? result : result?.bytes;
       if (bytes !== undefined) {
-        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > MAX_VIDEO_BYTES) throw new Error('invalid_render_output');
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > (segmentIndex === null ? MAX_VIDEO_BYTES : MAX_PART_BYTES)) throw new Error('invalid_render_output');
         await writeFile(job.outputPath, bytes, { mode: 0o600 });
       } else if (result?.path && resolve(result.path) !== job.outputPath) {
         throw new Error('invalid_render_path');
       }
       const info = await stat(job.outputPath);
-      if (!info.isFile() || info.size < 1 || info.size > MAX_VIDEO_BYTES) throw new Error('invalid_render_output');
+      if (!info.isFile() || info.size < 1 || info.size > (segmentIndex === null ? MAX_VIDEO_BYTES : MAX_PART_BYTES)) throw new Error('invalid_render_output');
       chmodSync(job.outputPath, 0o600);
       job.status = 'complete';
       job.bytes = info.size;
     } catch (error) {
       // Native cleanup must finish before the next memory-constrained browser is launched.
-      if (render === renderWheelVideo && renderTask) await renderTask.catch(() => {});
+      if ((peers || render === renderWheelVideo) && renderTask) await renderTask.catch(() => {});
       job.status = 'failed';
       job.error = controller.signal.aborted && !stopping ? 'render_timeout' : 'render_failed';
       await rm(job.outputPath, { force: true }).catch(() => {});
@@ -257,11 +279,11 @@ export function createRendererServer({
       if (url.search || url.hash) return json(res, 404, { error: 'not_found' });
       if (url.pathname === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) {
         if (req.method === 'HEAD') { res.writeHead(200, { 'Cache-Control': 'no-store' }); return res.end(); }
-        return json(res, 200, { ok: true, rendererVersion });
+        return json(res, 200, { ok: true, rendererVersion, ...videoSpec, videoSpec });
       }
       if (url.pathname === '/internal/wheel.html') {
         if (req.method !== 'GET' || !isLoopback(req.socket.remoteAddress)
-            || req.headers['x-wheel-internal'] !== internalToken) return json(res, 404, { error: 'not_found' });
+            || req.headers['x-wheel-internal'] !== browserToken) return json(res, 404, { error: 'not_found' });
         const html = await readFile(wheelHtmlPath);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8', 'Content-Length': html.length,
@@ -290,7 +312,7 @@ export function createRendererServer({
         let parsed;
         try { parsed = JSON.parse(rawBody.toString('utf8')); } catch { throw new RequestError(400, 'invalid_json'); }
         const input = normalizeJobInput(parsed);
-        const id = jobDigest(input, rendererVersion);
+        const id = jobDigest(input, rendererVersion, segmentIndex);
         const existing = jobs.get(id);
         if (existing) return json(res, existing.status === 'complete' || existing.status === 'failed' ? 200 : 202,
           { ...view(existing), reused: true });
@@ -353,12 +375,18 @@ export function createRendererServer({
 async function main() {
   const authToken = process.env.RENDER_AUTH_TOKEN;
   const publicKey = process.env.RENDER_PUBLIC_KEY;
+  const segmentIndex = process.env.RENDER_SEGMENT_INDEX;
+  let segmentOrigins;
+  if (process.env.RENDER_SEGMENT_ORIGINS !== undefined) {
+    try { segmentOrigins = JSON.parse(process.env.RENDER_SEGMENT_ORIGINS); }
+    catch { throw new Error('invalid_segment_origins'); }
+  }
   if (authToken && authToken.length < 32) throw new Error('RENDER_AUTH_TOKEN must contain at least 32 characters');
   if (!authToken && !publicKey) throw new Error('renderer authentication required');
   const port = Number(process.env.PORT || 10000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid PORT');
   process.umask(0o077);
-  const server = createRendererServer({ authToken, publicKey });
+  const server = createRendererServer({ authToken, publicKey, segmentIndex, segmentOrigins, internalToken: process.env.RENDER_INTERNAL_TOKEN });
   server.listen(port, '0.0.0.0', () => console.log(`wheel renderer listening on ${port}`));
   const shutdown = () => {
     const force = setTimeout(() => process.exit(1), 10_000); force.unref();

@@ -4,6 +4,13 @@ import { chmod, rm, stat } from 'node:fs/promises';
 export const RENDERER_VERSION = 'wheel-mp4-v1';
 export const VIDEO = Object.freeze({ width: 720, height: 784, viewportHeight: 900, fps: 30, duration: 18 });
 
+export function wheelFrameRange(frameStart = 0, frameCount = VIDEO.fps * VIDEO.duration) {
+  const totalFrames = VIDEO.fps * VIDEO.duration;
+  if (!Number.isInteger(frameStart) || !Number.isInteger(frameCount) || frameStart < 0
+      || frameCount < 1 || frameStart + frameCount > totalFrames) throw new Error('invalid_frame_range');
+  return Object.freeze({ frameStart, frameCount, durationSeconds: frameCount / VIDEO.fps });
+}
+
 function abortError() { return new Error('render_cancelled'); }
 function checkAbort(signal) { if (signal?.aborted) throw abortError(); }
 
@@ -27,6 +34,39 @@ function childResult(child, { signal, maxStdout = 16_384 } = {}) {
       else resolve(stdout);
     });
   });
+}
+
+export async function probeWheelVideo(outputPath, {
+  signal, frameCount = VIDEO.fps * VIDEO.duration, maxBytes = 45 * 1024 * 1024,
+  ffprobePath = process.env.FFPROBE_PATH || 'ffprobe',
+} = {}) {
+  const range = wheelFrameRange(0, frameCount);
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('invalid_video_size_limit');
+  checkAbort(signal);
+  const info = await stat(outputPath);
+  if (!info.isFile() || info.size < 1 || info.size > maxBytes) throw new Error('video_size_limit');
+  const probe = spawn(ffprobePath, [
+    '-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'stream=codec_name,pix_fmt,width,height,nb_frames,avg_frame_rate,r_frame_rate:format=duration', '-of', 'json', outputPath,
+  ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const probeTimer = setTimeout(() => probe.kill('SIGKILL'), 30_000); probeTimer.unref?.();
+  let metadata;
+  try { metadata = JSON.parse((await childResult(probe, { signal })).toString('utf8')); }
+  finally { clearTimeout(probeTimer); }
+  checkAbort(signal);
+  const video = metadata.streams?.[0], duration = Number(metadata.format?.duration);
+  const fps = value => {
+    if (typeof value !== 'string' || !/^\d+\/[1-9]\d*$/.test(value)) return NaN;
+    const [numerator, denominator] = value.split('/').map(Number);
+    return numerator / denominator;
+  };
+  if (video?.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p'
+      || video.width !== VIDEO.width || video.height !== VIDEO.height
+      || fps(video.avg_frame_rate) !== VIDEO.fps || fps(video.r_frame_rate) !== VIDEO.fps
+      || Number(video.nb_frames) !== range.frameCount || !Number.isFinite(duration)
+      || Math.abs(duration - range.durationSeconds) > 1 / VIDEO.fps) throw new Error('invalid_video');
+  return { bytes: info.size, width: VIDEO.width, height: VIDEO.height, fps: VIDEO.fps,
+    frameCount: range.frameCount, durationSeconds: range.durationSeconds, mime: 'video/mp4' };
 }
 
 async function writeFrame(stream, png, signal) {
@@ -53,6 +93,7 @@ async function writeFrame(stream, png, signal) {
 export async function renderWheelVideo(job, {
   signal, outputPath, origin, internalToken, maxBytes = 45 * 1024 * 1024,
   deadlineMs = 30 * 60 * 1000,
+  frameStart = 0, frameCount = VIDEO.fps * VIDEO.duration,
   executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium',
   ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg',
   ffprobePath = process.env.FFPROBE_PATH || 'ffprobe',
@@ -62,6 +103,7 @@ export async function renderWheelVideo(job, {
   }
   checkAbort(signal);
   if (!Number.isFinite(deadlineMs) || deadlineMs <= 0 || deadlineMs > 30 * 60 * 1000) throw new Error('invalid_render_deadline');
+  const range = wheelFrameRange(frameStart, frameCount);
   const parentSignal = signal;
   const controller = new AbortController();
   const parentAbort = () => controller.abort(abortError());
@@ -120,15 +162,16 @@ export async function renderWheelVideo(job, {
       '-threads', '1', '-f', 'image2pipe', '-framerate', String(VIDEO.fps), '-vcodec', 'png', '-i', 'pipe:0',
       '-an', '-c:v', 'libx264', '-threads', '1', '-filter_threads', '1', '-preset', 'ultrafast',
       '-crf', '23', '-pix_fmt', 'yuv420p', '-profile:v', 'main', '-level:v', '3.1',
-      '-t', String(VIDEO.duration), '-fs', String(maxBytes), '-movflags', '+faststart', '-f', 'mp4', outputPath,
+      '-t', String(range.durationSeconds), '-fs', String(maxBytes), '-movflags', '+faststart', '-f', 'mp4', outputPath,
     ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
     // Attach rejection handling immediately; a broken encoder must not become an unhandled rejection mid-frame.
     encoder.stdin.on('error', () => {});
     encoderDone = childResult(encoder, { signal });
     void encoderDone.catch(() => {});
-    const frames = VIDEO.fps * VIDEO.duration;
-    for (let frame = 0; frame < frames; frame++) {
+    for (let offset = 0; offset < range.frameCount; offset++) {
       checkAbort(signal);
+      // Segments seek into the same full motion; they never restart or rescale it.
+      const frame = range.frameStart + offset;
       await page.evaluate(seconds => window.renderAt(seconds), frame / VIDEO.fps);
       const png = await page.screenshot({ type: 'png', clip, animations: 'disabled', caret: 'hide', timeout: 120_000 });
       await writeFrame(encoder.stdin, png, signal);
@@ -136,23 +179,11 @@ export async function renderWheelVideo(job, {
     encoder.stdin.end();
     await encoderDone;
     checkAbort(signal);
-    const info = await stat(outputPath);
-    if (!info.isFile() || info.size < 1 || info.size > maxBytes) throw new Error('video_size_limit');
-    const probe = spawn(ffprobePath, [
-      '-v', 'error', '-select_streams', 'v:0',
-      '-show_entries', 'stream=codec_name,pix_fmt,width,height,nb_frames:format=duration', '-of', 'json', outputPath,
-    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const probeTimer = setTimeout(() => probe.kill('SIGKILL'), 30_000); probeTimer.unref?.();
-    let metadata;
-    try { metadata = JSON.parse((await childResult(probe, { signal })).toString('utf8')); }
-    finally { clearTimeout(probeTimer); }
-    const video = metadata.streams?.[0];
-    if (video?.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p'
-        || video.width !== VIDEO.width || video.height !== VIDEO.height
-        || Number(video.nb_frames) !== frames
-        || Math.abs(Number(metadata.format?.duration) - VIDEO.duration) > 1 / VIDEO.fps) throw new Error('invalid_video');
+    await probeWheelVideo(outputPath, { signal, frameCount: range.frameCount, maxBytes, ffprobePath });
     await chmod(outputPath, 0o600);
-    return { path: outputPath, mime: 'video/mp4', bytes: undefined };
+    return { path: outputPath, mime: 'video/mp4', bytes: undefined, frameStart: range.frameStart,
+      frameCount: range.frameCount, durationSeconds: range.durationSeconds,
+      fps: VIDEO.fps, width: VIDEO.width, height: VIDEO.height };
   } catch (error) {
     encoder?.kill('SIGKILL');
     await encoderDone?.catch(() => {});

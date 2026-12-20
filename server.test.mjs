@@ -66,13 +66,13 @@ test('renderer requires an explicit shared secret and health reveals no request 
   assert.equal(f.renders.length,0,'unauthorized input must never enter the renderer');
 });
 
-test('job validation rejects malformed rosters, identities, weights, URLs and unbounded fields without rendering',async t=>{
+test('job validation rejects malformed rosters, identities, weights, resource URL fields and unbounded fields without rendering',async t=>{
   const f=await fixture(t);
   const invalid=[null,[],{},
     {...INPUT,entries:[]},{...INPUT,entries:Array.from({length:51},()=>({label:'Name'}))},
     {...INPUT,entries:['Name']},{...INPUT,entries:[null]},{...INPUT,entries:[{label:2}]},
     {...INPUT,entries:[{label:''}]},{...INPUT,entries:[{label:'   '}]},
-    {...INPUT,entries:[{label:'x'.repeat(161)}]},{...INPUT,entries:[{label:'https://synthetic.invalid/image.png'}]},
+    {...INPUT,entries:[{label:'x'.repeat(161)}]},
     {...INPUT,entries:[{label:'bad\u0000name'}]},{...INPUT,entries:[{label:'line\nbreak'}]},
     {...INPUT,entries:[{label:'bad\u202ename'}]},{...INPUT,entries:[{label:'\ud800'}]},
     {...INPUT,entries:[{label:'Name',url:'https://synthetic.invalid/'}]},
@@ -91,6 +91,24 @@ test('the full supported roster and Unicode label bounds reach the renderer unch
   const job=await f.submit({entries,winnerIndex:49,roundNumber:7});await f.complete(job.id);
   assert.equal(f.renders.length,1);
   assert.deepEqual(f.renders[0].job.input.entries,entries);assert.equal(f.renders[0].job.input.winnerIndex,49);assert.equal(f.renders[0].job.input.roundNumber,7);
+});
+
+test('URL-shaped display names remain literal labels and cause no external network requests',async t=>{
+  const f=await fixture(t),entries=['John.Doe','Jane.Doe','example.com','https://example.invalid'].map(label=>({label}));
+  const originalFetch=globalThis.fetch,requests=[];
+  globalThis.fetch=(input,options)=>{
+    const target=new URL(typeof input==='string'?input:input.url);
+    requests.push(target.href);
+    assert.equal(target.origin,f.origin,'literal display names must never become network resources');
+    return originalFetch(input,options);
+  };
+  try {
+    const job=await f.submit({entries,winnerIndex:3,roundNumber:9});await f.complete(job.id);
+    assert.equal(f.renders.length,1);assert.deepEqual(f.renders[0].job.input.entries,entries);
+    assert.equal(f.renders[0].job.input.winnerIndex,3);assert.equal(f.renders[0].job.input.roundNumber,9);
+    const video=await f.request(`/jobs/${job.id}/video`);assert.equal(video.status,200);assert.deepEqual(Buffer.from(await video.arrayBuffer()),MP4);
+    assert.ok(requests.length>0);assert.ok(requests.every(url=>new URL(url).origin===f.origin));
+  } finally { globalThis.fetch=originalFetch; }
 });
 
 test('canonical retries reuse one pending/completed job and never rerender an agreed outcome',async t=>{
@@ -154,7 +172,7 @@ test('cache expiry removes completed content while active and queued renders ret
   f.advance(1001);
   const expired=await f.request(`/jobs/${first.id}`);assert.equal(expired.status,404);await expired.arrayBuffer();
   const video=await f.request(`/jobs/${first.id}/video`);assert.equal(video.status,404);await video.arrayBuffer();
-  await assert.rejects(()=>access(outputPath));
+  await eventually(async()=>{try{await access(outputPath);return false;}catch(error){if(error.code==='ENOENT')return true;throw error;}},'expired video was not deleted');
   const recreated=await f.submit();assert.equal(recreated.id,first.id);await f.complete(recreated.id);assert.equal(f.renders.length,3);
 });
 
