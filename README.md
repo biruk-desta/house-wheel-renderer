@@ -2,32 +2,42 @@
 
 Server-side video renderer adapted from the supplied Claude wheel, using cached materials and a native CPU compositor. It accepts 1–50 ordered labels and the bot's saved zero-based `winnerIndex`, then renders that result. It never draws a winner or changes the game rules. The intended delivery is an MP4 uploaded directly into the existing Telegram group; players receive no website or renderer link. The renderer receives no Telegram token, member IDs, game odds, payment details or private bot source.
 
-## Fast Railway Free deployment verified — December 20, 2026
+## Single-service Free rendering — December 20, 2026
 
-The fast CPU wheel is deployed and enabled in the bot. An actual signed eight-name
-hosted test completed in **29.435 seconds**, producing a 7,146,031-byte
-H.264/yuv420p MP4: 720×848, 30 fps, exactly 540 frames and 18 seconds, with AAC-LC mono 48 kHz audio.
-The final frame visibly centers the saved Luna winner (index 3) under the pointer.
-The verified engine fingerprint is
+The live parent now renders all 540 frames locally using its existing signed,
+authenticated full-render path. Removing only `RENDER_SEGMENT_ORIGINS` avoids two
+helper cold starts, repeated setup, downloads and concatenation. No renderer
+source or visual/audio settings changed. Existing helpers remain sleeping for
+operator rollback; no paid resources or extra service were added.
+
+Actual signed, uncached eight-name videos, using the bot's three-second polling:
+
+| Measurement | Preparation through MP4 download |
+| --- | ---: |
+| Fresh parent process | 20.718 s |
+| Warm parent process | 16.175 s |
+| Confirmed sleep, no prewarming | 21.340 s |
+| Subsequent real main-group bot delivery | 18.612 s |
+| Previous three-service hosted test | 29.435 s |
+
+All five synthetic outputs passed media probing and final-frame inspection, with
+the saved Luna winner under the pointer. Their H.264 packet hashes are identical
+across distinct uncached8-name rounds. Two simultaneous jobs (8 and50 mixed-script
+names) also passed, finishing in21.647 and40.041 seconds including queue time. Quality remains 720×848 with title (720×784
+without),30 fps,540 frames,18 seconds,H.264/yuv420p,CRF20/superfast, and AAC-LC
+mono48kHz sound when requested. Engine fingerprint:
 `dae1f69517f3e095fc7b6dae29b801cef31ef158159c39b5e13f1b839ef5e1ea`.
-The earlier browser-rendered version took over 18 minutes and is historical.
 
-The current bot polls every three seconds and allows 35 seconds total for new title/audio
-preparation (existing silent deliveries retain 25 seconds). An overdue or failed render falls back to the existing native GIF
-using the same saved result. Cancellation and upload fences still apply.
-These tests used synthetic names; no live Telegram game or preview message was sent.
+The Railway workspace remains on ongoing Free, with no card/billing details,
+paid plan, volume or database. Each existing service is capped at one CPU,
+512,000,000 bytes RAM and one replica, with sleep enabled. Free monthly usage
+limits still apply. Players receive inline Telegram video, without renderer links.
+No live test game, payment or preview group message was created for QA.
 
-The Railway workspace uses the ongoing Free plan rather than a time-limited trial. Deployment uses one project and its three allowed Free services, each limited to one replica, 1 vCPU and 512 MB RAM (512,000,000 bytes). No card, payment details, paid plan, paid worker, database or volume is used. Railway's [Free plan](https://docs.railway.com/pricing/free-plan) includes $5 of resource usage each month across these services. When that credit runs out, services stop until the next billing cycle; do not enable a billing upgrade to continue rendering.
-
-One full video is rendered in three parallel segments:
-
-| Service | Role | Absolute frames | Video interval |
-| --- | --- | --- | --- |
-| Parent | Coordinates both helpers and renders the first segment locally | 0–179 | 0–6 seconds |
-| Helper 1 | Fixed segment renderer | 180–359 | 6–12 seconds |
-| Helper 2 | Fixed segment renderer | 360–539 | 12–18 seconds |
-
-Every frame uses its original absolute time, `frameIndex / 30`; a segment never restarts or rescales the wheel motion. The compositor uses baked wheel materials, a WebAssembly raster kernel, bundled Unicode fonts and stepped motion blur. It preserves the supplied pointer physics, 720×784 resolution, 30 fps and settled winner glow without launching Chromium for ordinary jobs. Each segment contains 180 frames and lasts six seconds. The parent validates the helper role, matching renderer version, dimensions, frame rate, duration and actual MP4 before joining the three segments with FFmpeg stream copy. The final output must validate as 540 H.264/yuv420p frames lasting 18 seconds. Splitting the work reduces elapsed rendering time without reducing those visual settings.
+The earlier three-service design is still supported when the parent is configured
+with both helper origins and its separate internal bearer token. Every segment
+uses its original absolute time, preserving the wheel frames and saved winner.
+The simpler standalone path currently has lower hosted preparation latency.
 
 ## Service settings and authentication
 
@@ -36,8 +46,8 @@ All three services build the standalone repository's automatically detected root
 | Service | Environment variable | Meaning |
 | --- | --- | --- |
 | Parent | `RENDER_PUBLIC_KEY` | Ed25519 verification public key for the bot/operator's signed requests |
-| Parent | `RENDER_SEGMENT_ORIGINS` | JSON array of exactly two fixed HTTPS Railway origins, ordered Helper 1 then Helper 2 |
-| Parent | `RENDER_INTERNAL_TOKEN` | Separate shared bearer credential used only for parent-to-helper requests |
+| Parent (parallel mode only) | `RENDER_SEGMENT_ORIGINS` | Omit for the current standalone mode; otherwise exactly two fixed HTTPS helper origins |
+| Parent (parallel mode only) | `RENDER_INTERNAL_TOKEN` | Separate bearer credential for parent-to-helper requests; unused in standalone mode |
 | Helper 1 | `RENDER_SEGMENT_INDEX=1` | Restricts this service to frames 180–359 |
 | Helper 2 | `RENDER_SEGMENT_INDEX=2` | Restricts this service to frames 360–539 |
 | Both helpers | `RENDER_AUTH_TOKEN` | Same credential as the parent's `RENDER_INTERNAL_TOKEN` |
@@ -66,11 +76,11 @@ video upload with streaming enabled. Telegram clients control muting.
 
 Helpers use the same job routes with their bearer credential and fixed segment role. A client cannot submit an arbitrary frame range or fetch a page for players. Matching input and renderer version reuse the corresponding cached job; full videos and the two helper roles have distinct job identities.
 
-Free services sleep after 5–10 minutes without outbound packets and wake on the next request. CPU activity alone does not prevent sleep. [Railway's serverless rules](https://docs.railway.com/deployments/serverless) count HTTP responses as outbound activity. While a job is queued or rendering, the bot genuinely polls the parent every three seconds, and the parent polls its helpers every second. Stop polling at a terminal status so the services can sleep when idle. Deployment health checks do not keep serverless services awake. A cold wake can return 502; bounded retry must preserve the same saved render input.
+Free services sleep after 5–10 minutes without outbound packets and wake on the next request. CPU activity alone does not prevent sleep. [Railway's serverless rules](https://docs.railway.com/deployments/serverless) count HTTP responses as outbound activity. While a job is queued or rendering, the bot genuinely polls the parent every three seconds. In parallel mode only, the parent polls its helpers every second. Stop polling at a terminal status so the services can sleep when idle. Deployment health checks do not keep serverless services awake. A cold wake can return 502; bounded retry must preserve the same saved render input.
 
 Jobs and video files are temporary and may disappear on sleep, restart or redeployment. The bot must retain the frozen roster and saved winner, resubmit identical input if a render job is lost, and preserve confirmed Telegram delivery IDs. Rendering and polling must happen before the Telegram upload-attempt fence; cancellation and frozen-result checks must run again after awaited remote work. A renderer failure must never choose another winner or trigger another payment.
 
-The parent allows one active full-video job and two queued jobs. The backend retains a 30-minute cleanup deadline, but the live bot uses a 35-second total preparation budget for title/audio (25 seconds for existing silent deliveries) and falls back to its native wheel after that budget. Simultaneous jobs queue; they never change the saved winner or agreed terms. A cold wake or load can exceed the measured test time.
+The parent allows one active full-video job and two queued jobs in either mode. The backend retains a 30-minute cleanup deadline, but the live bot gives title/audio deliveries a 60-second preparation window, one final ready check and a 70-second hard bound (25 seconds for existing plain deliveries) and falls back to its native wheel after that budget. Simultaneous jobs queue; they never change the saved winner or agreed terms. A cold wake or load can exceed the measured test time.
 
 For an operator test, run `node client.mjs ORIGIN PRIVATE_KEY_FILE sample-job.json OUTPUT_MP4`. The client signs requests locally without printing the key. Before changing any deployment, verify the complete hosted video, saved winner, memory and latency and the private bot's guarded release. The December 19 deployment passed those checks on all three Free services with their actual 1-vCPU/512,000,000-byte limits and sleeping enabled.
 
