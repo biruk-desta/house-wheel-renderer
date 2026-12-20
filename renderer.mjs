@@ -227,6 +227,12 @@ export function rendererAssetFingerprint() {
   return hash.digest('hex');
 }
 
+// Small wheels, whole clips only: a quicker x264 preset at a higher quality setting. Its files are larger but no frame scores
+// below the usual superfast / CRF 20. Larger wheels would come near the bot's 24 MiB limit, and segments must all be encoded
+// alike to be joined without re-encoding, so both keep the usual setting.
+const QUICK_ENCODE = Object.freeze({ preset: 'ultrafast', crf: 15 });
+const QUICK_MAX_ENTRIES = 8, QUICK_MAX_BYTES = 24 * 1024 * 1024;
+
 /** Adapts Claude's deterministic CPU compositor to the existing authenticated queue. */
 export async function renderWheelVideo(job, options = {}) {
   const { outputPath, origin, internalToken, maxBytes = 45 * 1024 * 1024, deadlineMs = 30 * 60 * 1000,
@@ -242,7 +248,12 @@ export async function renderWheelVideo(job, options = {}) {
   signal.throwIfAborted();
   try {
     const { renderVideo } = await import('./fast/render.mjs');
-    await renderVideo({ entries, winnerIndex, roundNumber, title, audio, outputPath, frameStart: range.frameStart, frameCount: range.frameCount, signal, ffmpegPath });
+    const render = encode => renderVideo({ entries, winnerIndex, roundNumber, title, audio, outputPath, frameStart: range.frameStart, frameCount: range.frameCount, signal, ffmpegPath, ...encode });
+    const quick = entries.length <= QUICK_MAX_ENTRIES && range.frameCount === VIDEO.fps * VIDEO.duration;
+    await render(quick ? QUICK_ENCODE : undefined);
+    // Names can be anything, so the size is checked, not assumed. The same job is then drawn again with the usual setting, under
+    // the same signal and deadline, once the first render has returned and nothing holds its memory.
+    if (quick && (await stat(outputPath)).size > Math.min(maxBytes, QUICK_MAX_BYTES)) await render();
     const metadata = await probeWheelVideo(outputPath, { signal, frameCount: range.frameCount, maxBytes, expectedHeight, expectAudio: audio, ffprobePath });
     await chmod(outputPath, 0o600);
     return { ...metadata, path: outputPath, bytes: undefined, frameStart: range.frameStart };
