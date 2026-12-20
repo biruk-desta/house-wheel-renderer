@@ -4,7 +4,7 @@ Server-side video renderer adapted from the supplied Claude WebGL wheel. It acce
 
 ## Railway Free deployment verified — December 19, 2026
 
-The full signed hosted-video test passed, and direct Telegram MP4 delivery is enabled in the private bot's Cloudflare Worker. Its exact deployed sources and settings were verified separately; no private bot source or credential is published here. No live Telegram game or preview group message was used for QA.
+The full signed hosted-video test passed. **Live bot use is currently disabled because the measured preparation time is too slow for games.** The private bot has returned to its fast native wheel while this renderer remains deployed on Free. Its exact deployed sources and flag-only configuration change were verified separately; no private bot source or credential is published here. No live Telegram game or preview group message was used for QA.
 
 The eight-name hosted test took **18 minutes 30 seconds** end to end and produced a 15,377,823-byte H.264/yuv420p MP4: 720×784, 30 fps, exactly 540 frames and 18 seconds. The actual final frame visibly centers the saved Luna winner (index 3) under the pointer. Free rendering is slow, varies with load and roster, and concurrent games queue. The verified common engine fingerprint is `9f2438b88a44173dbfc66777b55676076081c702c408ffaf9800584fdd2e4aa2`.
 
