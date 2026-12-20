@@ -2,9 +2,11 @@
 
 Server-side video renderer adapted from the supplied Claude WebGL wheel. It accepts 1–50 ordered labels and the bot's saved zero-based `winnerIndex`, then renders that result. It never draws a winner or changes the game rules. The intended delivery is an MP4 uploaded directly into the existing Telegram group; players receive no website or renderer link. The renderer receives no Telegram token, member IDs, game odds, payment details or private bot source.
 
-## Railway Free deployment in progress — December 19, 2026
+## Railway Free deployment verified — December 19, 2026
 
-**PENDING VERIFICATION:** a complete hosted 540-frame video, final deployment versions and live Cloudflare/Telegram integration are not yet confirmed. This section records the current deployment architecture, not a completed release. Final hosted-video and Worker release evidence must be added before marking the work complete.
+The full signed hosted-video test passed, and direct Telegram MP4 delivery is enabled in the private bot's Cloudflare Worker. Its exact deployed sources and settings were verified separately; no private bot source or credential is published here. No live Telegram game or preview group message was used for QA.
+
+The eight-name hosted test took **18 minutes 30 seconds** end to end and produced a 15,377,823-byte H.264/yuv420p MP4: 720×784, 30 fps, exactly 540 frames and 18 seconds. The actual final frame visibly centers the saved Luna winner (index 3) under the pointer. Free rendering is slow, varies with load and roster, and concurrent games queue. The verified common engine fingerprint is `9f2438b88a44173dbfc66777b55676076081c702c408ffaf9800584fdd2e4aa2`.
 
 The Railway workspace uses the ongoing Free plan rather than a time-limited trial. Deployment uses one project and its three allowed Free services, each limited to one replica, 1 vCPU and 512 MB RAM (512,000,000 bytes). No card, payment details, paid plan, paid worker, database or volume is used. Railway's [Free plan](https://docs.railway.com/pricing/free-plan) includes $5 of resource usage each month across these services. When that credit runs out, services stop until the next billing cycle; do not enable a billing upgrade to continue rendering.
 
@@ -52,10 +54,10 @@ Jobs and video files are temporary and may disappear on sleep, restart or redepl
 
 The parent allows one active full-video job and two queued jobs. Each active render has a 30-minute limit; the prepared bot adapter has a finite 95-minute delivery window covering queued work and warmup. Free CPU rendering takes minutes, and simultaneous games wait in that queue. This window never changes the saved winner or agreed terms.
 
-For an operator test, run `node client.mjs ORIGIN PRIVATE_KEY_FILE sample-job.json OUTPUT_MP4`. The client signs requests locally without printing the key. Do not connect live games until a complete hosted video passes the frame, duration, saved-winner, memory and latency checks and the guarded Worker release is verified.
+For an operator test, run `node client.mjs ORIGIN PRIVATE_KEY_FILE sample-job.json OUTPUT_MP4`. The client signs requests locally without printing the key. Before changing any deployment, verify the complete hosted video, saved winner, memory and latency and the private bot's guarded release. The December 19 deployment passed those checks on all three Free services with their actual 1-vCPU/512,000,000-byte limits and sleeping enabled.
 
 ## Local checks and earlier hosting attempt
 
-Run `npm ci` and `npm test`. Build with `docker build -t house-wheel-renderer .`. Local checks cover authenticated jobs, cleanup, bounded queues/cache, 1–50-entry pointer alignment, absolute-time seeking, literal Unicode names and real WebGL frames. A real late segment covering frames 537–539 passed Chromium/FFmpeg encoding and MP4 probing at 720×784, 30 fps and 0.1 seconds. This short local check does not establish completion or latency for the full hosted video.
+Run `npm ci` and `npm test`. Build with `docker build -t house-wheel-renderer .`. The 25 focused backend checks cover authenticated jobs, cleanup, bounded queues/cache, 1–50-entry pointer alignment, absolute-time seeking, literal Unicode names, real WebGL frames and cancellation. Real FFmpeg stream-copy concatenation preserves all 540 decoded frames in order with continuous timestamps. A real late segment covering frames 537–539 also passed Chromium/FFmpeg encoding and MP4 probing at 720×784, 30 fps and 0.1 seconds. The full hosted proof above establishes the actual deployment result; the short local check alone does not.
 
 Earlier Render Free setup required card verification despite the $0 option. Both dialogs were cancelled without payment details or paid resources. `render.yaml` remains the historical Render recipe; Railway is the current deployment target.
