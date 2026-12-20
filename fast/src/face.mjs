@@ -6,8 +6,8 @@ import { ROWS, ROWS_PER_PX, ROW0 } from './bake.mjs';
 import { grain, smooth } from './shade.mjs';
 import { nameArt, R } from './labels.mjs';
 
-export const PALETTE = ['#7c0f22', '#80500f', '#412078', '#123b7c', '#0b5836', '#8c3310', '#0b535e', '#6b1748'];
-export const HUE_MAX = 0.30;
+export const PALETTE = ['#dd2a74', '#e4588f', '#a94a9c', '#ee4f8e', '#b8479a', '#d8345f', '#e0609a', '#8a48a8'];
+export const HUE_MAX = 1.15;
 export const NA = 4096;
 
 export function colourIndex(slot, count) {

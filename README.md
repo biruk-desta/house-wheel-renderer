@@ -1,5 +1,41 @@
 # House wheel renderer
 
+## Approved pink Rose live — December 20, 2026
+
+Parent deployment: `1dd2aa1c-caee-42d7-b030-49cc793f0c17`.
+Engine: `20b225958e37d952b6e3513acb75f8a89aa4c09b7652055162c9a3c7cf77d27f`.
+This is Claude's approved Rose design merged onto the optimized `ececd81` base:
+pink backdrop/slices, rose-copper rim, pearl pegs, heart centre and berry title.
+All 3,240 compared raw frames match the original Rose. The SIMD kernel, encoding,
+size fallback, names, motion, saved winner and sound code are unchanged.
+
+Signed actual-parent eight-name tests took **19.809 seconds first** and
+**12.478 seconds warm**, through MP4 download before Telegram upload. The spare
+also passed fifty mixed-script names in 16.946 seconds. Both final saved winners
+were inspected; sound packets match the prior theme. Media remains 720×848 with
+title, 30 fps, 540 frames, eighteen seconds and AAC-LC mono 48 kHz. Eight/fifty-name
+files were 17,831,837/9,352,646 bytes, below 24 MiB. Local quality comparisons found
+no eight-name frame worse than the original encoder against pristine Rose frames.
+Claude's isolated suite passed 64 checks; the repository contains 59 of these,
+with the five existing size-fallback checks in its separate performance task.
+
+The bot now wakes the parent at genuine game start and keeps it warm while an
+open lobby is active, using one anonymous health request every three minutes
+shared by House and Lounge. Each request is bounded to five seconds. Warming
+stops after agreement/expiry, ten minutes without real activity, or thirty minutes
+from game creation; no perpetual keepalive is used. This overlaps startup with
+joining, and does not guarantee a render under ten seconds. Health wakes only
+the parent, without creating a render job. Callback/delivery QA passed 37 focused
+and 37 exact native checks with all outbound calls intercepted.
+
+All three existing services remain Free with the same one-CPU/512,000,000-byte
+limits, one replica and sleep enabled; variables and credentials are unchanged.
+The parent is standalone, helper 2 is the Rose full-render spare, and historical
+helper 1 is unused. Players receive inline Telegram videos, no renderer links.
+The twenty-three-second winner pop-out is a separate demo, outside this release.
+The earlier performance section below describes the previous dark design.
+
+
 Server-side video renderer adapted from the supplied Claude wheel, using cached materials and a native CPU compositor. It accepts 1–50 ordered labels and the bot's saved zero-based `winnerIndex`, then renders that result. It never draws a winner or changes the game rules. The intended delivery is an MP4 uploaded directly into the existing Telegram group; players receive no website or renderer link. The renderer receives no Telegram token, member IDs, game odds, payment details or private bot source.
 
 ## Faster Free rendering — December 20, 2026
@@ -63,6 +99,13 @@ first restore its segment role 2 and deploy matching source on both helpers;
 restoring only the parent's old routing variable is insufficient. The protected
 original runtime is the rollback source; never replay a completed deployment
 helper. Earlier release measurements describe historical code.
+
+## Rose look
+
+The wheel is drawn in pinks with rose-copper metal, pearl pegs, a heart on the hub and a pink backdrop with sparkles; the group
+title is dark berry. Only `fast/src/{bake,shade,face,title}.mjs` and the baked `fast/assets/static-720x784.bin.gz` differ from
+the engine above. The kernel, encoder settings, size fallback, motion, names, saved winner, sound and 18-second length are the same.
+The measurements above were made with the earlier dark look.
 
 ## Service settings and authentication
 

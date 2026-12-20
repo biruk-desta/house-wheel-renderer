@@ -33,7 +33,8 @@ function split(tall) {
     tall.subarray(y + from / 2 * q, y + (from + rows) / 2 * q), tall.subarray(y * 5 / 4 + from / 2 * q, y * 5 / 4 + (from + rows) / 2 * q)]); };
   return { band: part(0, T), wheel: part(T, H) };
 }
-const inked = band => { const spots = []; for (let i = 0; i < W * 54; i++) if (band[i] > 110) spots.push([i % W, i / W | 0]); return spots; };
+// Rose writes the title in dark berry on a pale pink band.
+const inked = band => { const spots = []; for (let i = 0; i < W * 54; i++) if (band[i] < 120) spots.push([i % W, i / W | 0]); return spots; };
 
 test('a title adds a 64 px band and leaves every wheel pixel alone, at any absolute frame', async () => {
   assert.deepEqual([W, H, T, videoHeight(), videoHeight(TITLE)], [720, 784, 64, 784, 848]);
@@ -53,6 +54,12 @@ test('the band holds legible, centred text and meets the wheel without a seam', 
   const { frames: [frame] } = await raw({ frameStart: 100, frameCount: 1, title: TITLE }), { band, wheel } = split(frame), spots = inked(band);
   const xs = spots.map(s => s[0]), ys = spots.map(s => s[1]), middle = (Math.min(...xs) + Math.max(...xs)) / 2;
   assert.ok(spots.length > 800 && Math.abs(middle - W / 2) < 3 && Math.min(...ys) >= 10 && Math.max(...ys) <= 48, `${spots.length} px around ${middle}`);
+  // Berry is [118, 16, 62], which is Y 51, U 138, V 171. Look at 2x2 blocks that lie wholly inside a letter.
+  const cores = [], size = W * T;
+  for (let y = 0; y < 54; y += 2) for (let x = 0; x < W; x += 2) if ([0, 1, W, W + 1].every(k => band[y * W + x + k] <= 54)) cores.push(size + y / 2 * W / 2 + x / 2);
+  const average = shift => cores.reduce((s, i) => s + band[i + shift], 0) / cores.length, pale = [...band.subarray(0, 8 * W)].reduce((s, v) => s + v, 0) / (8 * W);
+  assert.ok(cores.length > 100 && Math.abs(average(0) - 138) < 3 && Math.abs(average(size / 4) - 171) < 3, `berry letters: ${cores.length} blocks, U ${average(0)}, V ${average(size / 4)}`);
+  assert.ok(pale > 165, `pale band behind them: ${pale}`);
   const mean = (plane, row) => plane.subarray(row * W, (row + 2) * W).reduce((s, v) => s + v, 0) / (2 * W);
   assert.ok(Math.abs(mean(band, T - 2) - mean(wheel, 0)) < 0.6, 'the backdrop carries on at the same brightness');
   for (const at of [W * T, W * T * 5 / 4]) {                  // and the same colour, away from the text

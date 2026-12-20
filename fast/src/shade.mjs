@@ -7,7 +7,7 @@ const unit = (x, y, z) => { const l = Math.hypot(x, y, z); return [x / l, y / l,
 export const KEY = unit(-0.50, 0.62, 0.62), FILL = unit(0.75, 0.15, 0.62);
 export const KEY_E = [2.6, 0.91 * 2.6, 0.80 * 2.6];
 export const CAST = [KEY[0] / KEY[2], KEY[1] / KEY[2]];
-export const GOLD = [0.960, 0.520, 0.385], BRASS = [0.980, 0.640, 0.330], STEEL = [0.150, 0.150, 0.160];
+export const GOLD = [0.95, 0.425, 0.315], BRASS = [0.980, 0.640, 0.330], BRUSHED = [0.56, 0.205, 0.150];
 export const PIN = [0.62, 0.62, 0.64];
 
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
@@ -81,8 +81,31 @@ export function underPointer(x, y, swing, h) {
 export function wallShade(x, y, under) {
   const drop = smooth(-0.12, 0.17, Math.hypot(x + CAST[0] * 0.14, y + CAST[1] * 0.14) - 1);
   const close = smooth(0, 0.10, Math.hypot(x, y) - 1);
-  const ex = Math.min(x + 1.08, 1.08 - x), ey = Math.min(y + 1.09, 1.26 - y);
-  return (1 - mix(0.14, 1, drop) * mix(0.45, 1, close) * mix(0.35, 1, under)) * smooth(0, 0.09, Math.min(ex, ey));
+  return 0.4 * (1 - mix(0.14, 1, drop) * mix(0.45, 1, close) * mix(0.35, 1, under)) * smooth(0, 0.09, 1.26 - y);
+}
+
+// Signed distance to a heart with a softly rounded tip, about 0.18 tall and centred on the hub.
+const heartAt = (x, y) => {
+  const S = 0.152, X = Math.abs(x) / S, Y = y / S + 0.54;
+  if (X + Y > 1) return (Math.hypot(X - 0.25, Y - 0.75) - Math.SQRT2 / 4) * S - 0.010;
+  const m = 0.5 * Math.max(X + Y, 0); return Math.min(Math.hypot(X, Y - 1), Math.hypot(X - m, Y - m)) * Math.sign(X - Y) * S - 0.010;
+};
+const puff = (x, y) => { const t = clamp(-heartAt(x, y) / 0.058, 0, 1); return 0.040 * Math.sqrt(1 - (1 - t) * (1 - t)); };
+/** The hub's dish with a glossy enamel heart in a copper edge. It never turns. */
+function hub(x, y, vx, vy, vz, shade) {
+  const e = 0.0012, d = heartAt(x, y), gx = (heartAt(x + e, y) - heartAt(x - e, y)) / (2 * e), gy = (heartAt(x, y + e) - heartAt(x, y - e)) / (2 * e);
+  if (d > 0.0075) {
+    const r = Math.hypot(x, y), ex = x / Math.max(r, 1e-4), ey = y / Math.max(r, 1e-4), l = 1 / Math.hypot(1.5 * r, 1), fine = grain(r * 1400) - 0.5, cx = x + CAST[0] * 0.030, cy = y + CAST[1] * 0.030;
+    const far = heartAt(cx, cy);
+    metal(BRUSHED, 1 + 0.3 * fine, 1.5 * r * ex * l, 1.5 * r * ey * l, l, vx, vy, vz, ey, -ex, 0, 0.26, 1, shade * mix(0.25, 1, smooth(-0.008, 0.022, far)));
+    return mix(0.4, 1, smooth(0, 0.010, 0.200 - r)) * mix(0.55, 1, smooth(0.0075, 0.013, d));
+  }
+  if (d > -0.004) { const k = 1.1 * (d - 0.0017) / 0.0058, g = Math.max(Math.hypot(gx, gy), 1e-6), l = 1 / Math.hypot(k, 1); metal(GOLD, 1, gx / g * k * l, gy / g * k * l, l, vx, vy, vz, 0, 0, 0, 0.10, 0, shade); return 1; }
+  const px = clamp(-(puff(x + e, y) - puff(x - e, y)) / (2 * e), -1.6, 1.6), py = clamp(-(puff(x, y + e) - puff(x, y - e)) / (2 * e), -1.6, 1.6), l = 1 / Math.hypot(px, py, 1), nx = px * l, ny = py * l, nz = l;
+  const nl = Math.max(nx * KEY[0] + ny * KEY[1] + nz * KEY[2], 0), C = [0.9, 0.07, 0.26];
+  metal([1, 1, 1], 0.085, nx, ny, nz, vx, vy, vz, 0, 0, 0, 0.05, 0, shade);
+  for (let i = 0; i < 3; i++) out[i] += C[i] * (0.16 + 0.30 * KEY_E[i] * nl * shade);
+  return 1;
 }
 
 /** Rim and hub: every part that looks the same at any turn. `shade` is extra shadow (1 = none). */
@@ -96,14 +119,10 @@ export function turned(x, y, shade) {
   if (r > 0.972 || (r > FACE_OUT && r <= 0.896)) metal(GOLD, 1, nx, ny, nz, vx, vy, vz, ey, -ex, 0, 0.07, 0.10, shade);
   else if (r > 0.896) {
     const q = 1 / Math.hypot(1, 0.06 * fine);
-    metal(STEEL, 1 + 0.35 * fine, nx, ny, nz, vx, vy, vz, ey * q, -ex * q, 0.06 * fine * q, 0.30, 1.15, shade);
+    metal(BRUSHED, 1 + 0.35 * fine, nx, ny, nz, vx, vy, vz, ey * q, -ex * q, 0.06 * fine * q, 0.25, 1, shade);
     k = mix(0.45, 1, smooth(0, 0.007, Math.min(0.972 - r, r - 0.896)));
   } else if (r > 0.200) metal(GOLD, 1, nx, ny, nz, vx, vy, vz, ey, -ex, 0, 0.10, 0.10, shade);
-  else if (r > 0.082) {
-    const lit = shade * mix(0.25, 1, smooth(0.070, 0.095, Math.hypot(x + CAST[0] * 0.045, y + CAST[1] * 0.045)));
-    metal(STEEL, 1 + 0.35 * fine, nx, ny, nz, vx, vy, vz, ey, -ex, 0, 0.28, 1.15, lit);
-    k = mix(0.4, 1, smooth(0, 0.010, Math.min(0.200 - r, r - 0.082)));
-  } else metal(GOLD, 1 + 0.25 * fine, nx, ny, nz, vx, vy, vz, ey, -ex, 0, 0.20, 0.85, 1);
+  else k = hub(x, y, vx, vy, vz, shade);
   if (k !== 1) { out[0] *= k; out[1] *= k; out[2] *= k; }
 }
 
@@ -114,7 +133,8 @@ export function peg(x, y, at) {
   const ux = (fx - sx * 0.021) / PEG_R, uy = (fy - sy * 0.021) / PEG_R, uu = ux * ux + uy * uy;
   if (uu < 1) {
     const nz = 0.35 + Math.sqrt(1 - uu); l = 1 / Math.hypot(ux, uy, nz);
-    metal(BRASS, 1, ux * l, uy * l, nz * l, vx, vy, vz, 0, 0, 0, 0.10, 0, 1);
+    metal([0.95, 0.86, 0.88], 0.30, ux * l, uy * l, nz * l, vx, vy, vz, 0, 0, 0, 0.12, 0, 1);
+    { const q = Math.max((ux * KEY[0] + uy * KEY[1] + nz * KEY[2]) * l, 0); out[0] += 0.34 + 0.50 * q; out[1] += 0.28 + 0.42 * q; out[2] += 0.29 + 0.43 * q; }
     return true;
   }
   const up = clamp(fx * sx + fy * sy, 0, 0.021);
@@ -159,6 +179,6 @@ export function pointer(x, y, swing) {
   const rim = smooth(-0.012, 0, m) * 1.2, gx = (plate(x + 0.001, y) - m) / 0.001 * rim, gy = (plate(x, y + 0.001) - m) / 0.001 * rim;
   l = 1 / Math.hypot(gx, gy, 1);
   const lit = smooth(-0.006, 0.006, armShape(x + CAST[0] * 0.022, y + CAST[1] * 0.022, swing));
-  metal(m > -0.0045 ? GOLD : STEEL, 1, gx * l, gy * l, l, vx, vy, vz, 1, 0, 0, 0.22, 0.6, mix(0.2, 1, lit));
+  metal(m > -0.0045 ? GOLD : BRUSHED, 1, gx * l, gy * l, l, vx, vy, vz, 1, 0, 0, 0.22, 0.6, mix(0.2, 1, lit));
   return true;
 }

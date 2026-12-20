@@ -3,6 +3,9 @@
 Draws the `wheel-upgrade.html` wheel to a 720×784, 30 fps, H.264 MP4 on the CPU. No browser, WebGL or
 screenshots. The caller supplies the winner; the code never picks one and uses no randomness.
 
+The look is **Rose**: pink slices, rose copper, pearl pegs, a heart on the hub, a pink backdrop with sparkles and a berry title.
+Motion, names, winner and sound are unchanged. The earlier dark look is commit `ececd81`.
+
 An optional title band (720×848) and sound were added later: see `SOUND-HANDOFF.md`. This file describes the wheel itself.
 
 ## Use

@@ -4,7 +4,7 @@ import { WIDTH as W, HEIGHT as H, TITLE_HEIGHT as T } from './geometry.mjs';
 import { font, ivory, missingGlyphs, RIGHT_TO_LEFT } from './labels.mjs';
 
 const LARGEST = 32, SMALLEST = 22, ROOM = W - 2 * 40;
-const IVORY = [233, 224, 206], COPPER = [201, 146, 108];
+const IVORY = [118, 16, 62], COPPER = [206, 124, 86];
 
 /** Returns the title unchanged, or undefined when there is none. A blank or non-text title is refused, as names are. */
 export function checkTitle(title) {

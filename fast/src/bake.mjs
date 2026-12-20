@@ -20,9 +20,16 @@ const Q = 65535;
 
 function background(px, py) {
   const d = Math.hypot((px / W - 0.38) / 0.75, (py / H - 0.30) / 0.60);
-  const A = [0x29, 0x29, 0x2c], B = [0x17, 0x17, 0x1a], C = [0x0e, 0x0e, 0x10];
-  return d < 0.55 ? A.map((a, i) => mix(a, B[i], d / 0.55)) : B.map((b, i) => mix(b, C[i], Math.min(1, (d - 0.55) / 0.45)));
+  const A = [255, 214, 228], B = [247, 178, 202], C = [232, 140, 174];
+  const wall = d < 0.55 ? A.map((a, i) => mix(a, B[i], d / 0.55)) : B.map((b, i) => mix(b, C[i], Math.min(1, (d - 0.55) / 0.45)));
+  let star = 0;                                               // white sparkles: x, y and size in pixels
+  for (const [x, y, size] of [[62, 112, 20], [104, 60, 9], [30, 172, 8], [652, 96, 23], [610, 50, 9], [694, 160, 9], [48, 712, 22], [92, 756, 9], [22, 654, 8], [668, 704, 20], [628, 752, 9], [700, 648, 8]]) {
+    const q = (Math.sqrt(Math.abs(px - x)) + Math.sqrt(Math.abs(py - y))) / Math.sqrt(size), glow = Math.hypot(px - x, py - y) / size;
+    star = Math.max(star, smooth(1.0, 0.62, q), 0.30 * smooth(1.1, 0, glow));
+  }
+  return wall.map((c, i) => mix(c, 255, star));
 }
+const TINT = [0.50, 1.15, 0.85];                              // a rosy shadow: red is dimmed least, so pink never turns grey
 const gamma = v => Math.pow(v, 1 / 2.2);
 const lumFilm = (r, g, b) => 0.2126 * film(r) + 0.7152 * film(g) + 0.0722 * film(b);
 
@@ -48,8 +55,8 @@ export function bake() {
     }
     const i = y * W + x, n = SPP - face;
     if (n) {
-      const bg = background(x + 0.5, y + 0.5), a = solid / n, keep = 1 - a - shade / n, dither = S.hash(x + 0.5, H - y - 0.5) - 0.5;
-      const c = [sr, sg, sb].map((v, k) => Math.max(0, Math.min(255, Math.round(255 * a * gamma(v / Math.max(solid, 1)) + bg[k] * keep + dither))));
+      const bg = background(x + 0.5, y + 0.5), a = solid / n, dither = S.hash(x + 0.5, H - y - 0.5) - 0.5;
+      const c = [sr, sg, sb].map((v, k) => Math.max(0, Math.min(255, Math.round(255 * a * gamma(v / Math.max(solid, 1)) + bg[k] * (1 - a - TINT[k] * shade / n) + dither))));
       base[i] = (c[0] | c[1] << 8 | c[2] << 16 | 255 << 24) >>> 0;
     }
     if (face) { facePix.push(i); faceCover.push(Math.round(255 * face / SPP)); }
@@ -85,9 +92,9 @@ export function bake() {
       const lean = 0.22 * (s ? 0.2 : -0.2), q = 1 / Math.hypot(1, lean), ax = (ex + tx * lean) * q, ay = (ey + ty * lean) * q;
       const a = (ax * (vx + KEY[0]) + ay * (vy + KEY[1])) * hl, b = (ax * (vx + FILL[0]) + ay * (vy + FILL[1])) * gl;
       const sun = Math.pow(1 - a * a, 26), sun2 = Math.pow(1 - b * b, 40), k = lit * nl * (0.24 + 0.90 * sun);
-      A[3 * s] = (KEY_E[0] * k + 0.80 * 0.34 * sun2 + 0.08) * corner;
-      A[3 * s + 1] = (KEY_E[1] * k + 0.86 * 0.34 * sun2 + 0.08) * corner;
-      A[3 * s + 2] = (KEY_E[2] * k + 0.34 * sun2 + 0.08) * corner;
+      A[3 * s] = (KEY_E[0] * k + 0.80 * 0.34 * sun2 + 0.3) * corner;
+      A[3 * s + 1] = (KEY_E[1] * k + 0.86 * 0.34 * sun2 + 0.25) * corner;
+      A[3 * s + 2] = (KEY_E[2] * k + 0.34 * sun2 + 0.28) * corner;
     }
     for (let c = 0; c < 3; c++) hot[o + 4 + c] = Math.min(32767, Math.sqrt((A[c] + A[c + 3]) / 2) * LIGHT);
     hot[o + 7] = Math.max(-32767, Math.min(32767, (A[4] - A[1]) / (0.2 * (A[1] + A[4])) * LEAN));      // change of light per unit of grain
@@ -98,7 +105,7 @@ export function bake() {
     const key = KEY_E[1] * lit * nl * 0.45 * corner, amb = (0.08 + 0.1) * corner;
     L.faceDark[j] = Math.round(255 * film(0.12 * (amb + key * 0.16) + 0.01) / film(0.12 * (amb + key) + 0.01));
     const iv = mix(0.15, 0.36, lit) * nl, dim = mix(0.75, 1, corner);
-    [0.95, 0.86, 0.72].forEach((v, c) => { cold[o + c] = v * (KEY_E[c] * iv + 0.10) * dim * 16384; });
+    [0.97, 0.9, 0.84].forEach((v, c) => { cold[o + c] = v * (KEY_E[c] * iv + 0.95) * dim * 16384; });
     for (let s = 0; s < 2; s++) {                             // the two flanks of a half-round gold rib
       let a0 = 0, a1 = 0, a2 = 0;
       for (const u0 of [0.17, 0.5, 0.83]) {
@@ -137,7 +144,7 @@ export function bake() {
   for (let y = 0; y < y1; y++) for (let x = x0; x < x1; x++) {
     const X = toX(x + 0.5), Y = toY(y + 0.5), r = Math.hypot(X, Y);
     const q = { i: y * W + x, x, y, X, Y, r, h: r < 1 ? 0.135 - S.height(r) : 0.07 };
-    if (r >= 1) q.wall = 1 - S.wallShade(X, Y, 1);
+    if (r >= 1) q.wall = TINT.map(t => 1 - t * S.wallShade(X, Y, 1));
     else {
       const face = r > FACE_IN && r <= FACE_OUT;
       const litAt = face ? 1 - smooth(FACE_OUT - 0.022, FACE_OUT + 0.016, Math.hypot(X + CAST[0] * 0.088, Y + CAST[1] * 0.088)) : 1;
@@ -153,16 +160,19 @@ export function bake() {
     const swing = ARM_FROM + b * ARM_STEP;
     for (const q of region) {
       const under = S.underPointer(q.X, q.Y, swing, q.h);
-      let through = 1;
-      if (under < 0.999) through = q.r >= 1 ? Math.pow((1 - S.wallShade(q.X, q.Y, under)) / q.wall, 2.2)
-        : lumFilm(mix(q.dark[0], q.lit[0], under), mix(q.dark[1], q.lit[1], under), mix(q.dark[2], q.lit[2], under)) / q.full;
+      let through = 1, rosy = [0, 0, 0];                     // rosy: the red and blue a tinted shadow on the wall lets past
+      if (under < 0.999 && q.r >= 1) {
+        const f = TINT.map((t, k) => Math.pow((1 - t * S.wallShade(q.X, q.Y, under)) / q.wall[k], 2.2)); through = Math.min(...f);
+        rosy = f.map((v, k) => (v - through) * Math.pow((base[q.i] >>> 8 * k & 255) / 255, 2.2));
+      } else if (under < 0.999) through = lumFilm(mix(q.dark[0], q.lit[0], under), mix(q.dark[1], q.lit[1], under), mix(q.dark[2], q.lit[2], under)) / q.full;
       let a = 0, c0 = 0, c1 = 0, c2 = 0;
       if (S.armShape(q.X, q.Y, swing) < 0.004 || S.plate(q.X, q.Y) < 0.004) for (let i = 0; i < SPP; i++) {
         if (S.pointer(toX(q.x + jx[i]), toY(q.y + jy[i]), swing)) { a++; c0 += film(out[0]); c1 += film(out[1]); c2 += film(out[2]); }
       }
       through *= 1 - a / SPP;
       if (through > 0.996) continue;
-      aPix.push(q.i); aCol.push(c0 / SPP * Q, c1 / SPP * Q, c2 / SPP * Q, through * Q);
+      const open = 1 - a / SPP;
+      aPix.push(q.i); aCol.push((c0 / SPP + rosy[0] * open) * Q, (c1 / SPP + rosy[1] * open) * Q, (c2 / SPP + rosy[2] * open) * Q, through * Q);
     }
     start.push(aPix.length);
   }
