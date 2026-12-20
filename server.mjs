@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pipeline } from 'node:stream/promises';
-import { renderWheelVideo, RENDERER_VERSION, rendererAssetFingerprint } from './renderer.mjs';
+import { expectedVideoHeight, renderWheelVideo, RENDERER_VERSION, rendererAssetFingerprint } from './renderer.mjs';
 import { createSegmentCoordinator, MAX_PART_BYTES, validateSegmentOrigins } from './coordinator.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -24,39 +24,46 @@ function hasOnlyKeys(value, allowed) {
     && Object.keys(value).every(key => allowed.includes(key));
 }
 
+/** One line of text to draw: a name or the title. */
+function displayText(value, code) {
+  if (typeof value !== 'string'
+      || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|\p{Cs}/u.test(value)) throw new RequestError(400, code);
+  const text = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
+  if (!text || Array.from(text).length > 160) throw new RequestError(400, code);
+  return text;
+}
+
 export function normalizeJobInput(raw) {
-  if (!hasOnlyKeys(raw, ['entries', 'winnerIndex', 'roundNumber'])
+  if (!hasOnlyKeys(raw, ['entries', 'winnerIndex', 'roundNumber', 'title', 'audio'])
       || !Array.isArray(raw.entries) || raw.entries.length < 1 || raw.entries.length > 50
       || !Number.isInteger(raw.winnerIndex) || raw.winnerIndex < 0
       || raw.winnerIndex >= raw.entries.length) throw new RequestError(400, 'invalid_job');
   const entries = raw.entries.map(entry => {
-    if (!hasOnlyKeys(entry, ['label']) || typeof entry.label !== 'string'
-        || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|\p{Cs}/u.test(entry.label)) {
-      throw new RequestError(400, 'invalid_label');
-    }
-    const label = entry.label.normalize('NFC').trim().replace(/\s+/gu, ' ');
-    if (!label || Array.from(label).length > 160) {
-      throw new RequestError(400, 'invalid_label');
-    }
-    return Object.freeze({ label });
+    if (!hasOnlyKeys(entry, ['label'])) throw new RequestError(400, 'invalid_label');
+    return Object.freeze({ label: displayText(entry.label, 'invalid_label') });
   });
   const roundNumber = raw.roundNumber === undefined ? 1 : raw.roundNumber;
   if (!Number.isSafeInteger(roundNumber) || roundNumber < 1) throw new RequestError(400, 'invalid_round');
-  return Object.freeze({ entries: Object.freeze(entries), winnerIndex: raw.winnerIndex, roundNumber });
+  const title = raw.title === undefined ? undefined : displayText(raw.title, 'invalid_title');
+  if (raw.audio !== undefined && typeof raw.audio !== 'boolean') throw new RequestError(400, 'invalid_audio');
+  // Absent extras stay absent, so a request without them is the same job as before. audio:false is the same as leaving it out.
+  return Object.freeze({ entries: Object.freeze(entries), winnerIndex: raw.winnerIndex, roundNumber,
+    ...(title !== undefined && { title }), ...(raw.audio === true && { audio: true }) });
 }
 
 export function jobDigest(input, rendererVersion = RENDERER_VERSION, segmentIndex = null) {
   return createHash('sha256').update(JSON.stringify({ rendererVersion, mode: segmentIndex === null ? 'full' : `segment-${segmentIndex}`, input })).digest('hex');
 }
 
-export function videoSpecFor(segmentIndex = null) {
+/** What the finished file will be. Without an input this is the service's default: the silent 720x784 wheel. */
+export function videoSpecFor(segmentIndex = null, input = undefined) {
   if (segmentIndex === undefined || segmentIndex === null || segmentIndex === '') segmentIndex = null;
   else if (segmentIndex === '1' || segmentIndex === 1) segmentIndex = 1;
   else if (segmentIndex === '2' || segmentIndex === 2) segmentIndex = 2;
   else throw new Error('invalid_segment_index');
   return Object.freeze({ segmentIndex, startFrame: segmentIndex === null ? 0 : segmentIndex * 180,
     frameCount: segmentIndex === null ? 540 : 180, frames: segmentIndex === null ? 540 : 180,
-    width: 720, height: 784, fps: 30, durationSeconds: segmentIndex === null ? 18 : 6, mime: 'video/mp4' });
+    width: 720, height: expectedVideoHeight(input), audio: segmentIndex === null && input?.audio === true, fps: 30, durationSeconds: segmentIndex === null ? 18 : 6, mime: 'video/mp4' });
 }
 
 function json(res, status, value, extraHeaders = {}) {
@@ -208,7 +215,7 @@ export function createRendererServer({
     }
   }
   function view(job) {
-    const result = { id: job.id, status: job.status, rendererVersion, createdAt: job.createdAt, ...videoSpec, videoSpec };
+    const result = { id: job.id, status: job.status, rendererVersion, createdAt: job.createdAt, ...job.videoSpec, videoSpec: job.videoSpec };
     if (job.finishedAt !== undefined) result.expiresAt = job.finishedAt + ttlMs;
     if (job.status === 'complete') result.bytes = job.bytes;
     if (job.status === 'failed') result.error = job.error;
@@ -311,14 +318,16 @@ export function createRendererServer({
         if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) throw new RequestError(415, 'json_required');
         let parsed;
         try { parsed = JSON.parse(rawBody.toString('utf8')); } catch { throw new RequestError(400, 'invalid_json'); }
-        const input = normalizeJobInput(parsed);
+        const { audio, ...silent } = normalizeJobInput(parsed);
+        // A helper's segment is always silent, so audio never gives it a second version of the same job.
+        const input = Object.freeze(audio && segmentIndex === null ? { ...silent, audio } : silent);
         const id = jobDigest(input, rendererVersion, segmentIndex);
         const existing = jobs.get(id);
         if (existing) return json(res, existing.status === 'complete' || existing.status === 'failed' ? 200 : 202,
           { ...view(existing), reused: true });
         if (active && queue.length >= maxPending) return json(res, 503, { error: 'queue_full' }, { 'Retry-After': '30' });
         const job = {
-          id, input, status: 'queued', createdAt: now(),
+          id, input, videoSpec: videoSpecFor(segmentIndex, input), status: 'queued', createdAt: now(),
           outputPath: join(directory, `${id}-${randomBytes(6).toString('hex')}.mp4`),
         };
         jobs.set(id, job);

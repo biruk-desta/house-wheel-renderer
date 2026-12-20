@@ -1,6 +1,6 @@
 // Shared numbers. The wheel has radius 1 and angles run clockwise from the top, as in wheel-upgrade.html.
 export const TAU = 2 * Math.PI;
-export const WIDTH = 720, HEIGHT = 784, FPS = 30, SECONDS = 18, FRAMES = FPS * SECONDS;
+export const WIDTH = 720, HEIGHT = 784, TITLE_HEIGHT = 64, FPS = 30, SECONDS = 18, FRAMES = FPS * SECONDS;
 export const SCALE = WIDTH / 2.16;                       // pixels per wheel radius
 export const PEG_RING = 0.916, PEG_R = 0.012;
 export const PIVOT = 1.14, ARM = 0.234, ARM_WIDE = 0.045, ARM_TIP = 0.007;

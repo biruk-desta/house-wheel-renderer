@@ -3,6 +3,8 @@
 Draws the `wheel-upgrade.html` wheel to a 720×784, 30 fps, H.264 MP4 on the CPU. No browser, WebGL or
 screenshots. The caller supplies the winner; the code never picks one and uses no randomness.
 
+An optional title band (720×848) and sound were added later: see `SOUND-HANDOFF.md`. This file describes the wheel itself.
+
 ## Use
 
 ```js
@@ -94,7 +96,7 @@ Checked separately: rotation and pointer motion match the original code to round
 
 - **`roundNumber` is only saved as the file's title tag ("Round 1").** The original design has no place for it, so it
   is not drawn.
-- **No audio track.** Motion timing is unchanged, so sound made for the original should still line up for 6 to 24 entries.
+- **Silent unless asked.** `audio: true` or `muxWheelSound()` adds sound made from this wheel's own motion.
 - Playback was checked through still frames, not watched in full.
 
 ## Adapter fast mode (optional)

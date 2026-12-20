@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { probeWheelVideo, renderWheelVideo } from './renderer.mjs';
+import { expectedVideoHeight, probeWheelVideo, renderWheelVideo } from './renderer.mjs';
 
 export const SEGMENT_FRAMES = 180;
 export const MAX_PART_BYTES = 24 * 1024 * 1024;
@@ -63,7 +63,7 @@ async function persistResult(result, outputPath, maxBytes) {
 
 /** Joins locally-owned MP4 segments without re-encoding or changing their frame order. */
 export async function concatWheelSegments(paths, outputPath, {
-  signal, maxBytes = MAX_FINAL_BYTES, ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg',
+  signal, maxBytes = MAX_FINAL_BYTES, expectedHeight, ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg',
   ffprobePath = process.env.FFPROBE_PATH || 'ffprobe',
 } = {}) {
   if (!Array.isArray(paths) || paths.length !== 3 || paths.some(file => typeof file !== 'string' || /[\r\n]/.test(file))) throw new Error('segment_concat_input');
@@ -94,7 +94,7 @@ export async function concatWheelSegments(paths, outputPath, {
       });
     } finally { clearTimeout(timeout); }
     stopped(signal);
-    const metadata = await probeWheelVideo(outputPath, { signal, frameCount: 540, maxBytes, ffprobePath });
+    const metadata = await probeWheelVideo(outputPath, { signal, frameCount: 540, maxBytes, expectedHeight, ffprobePath });
     await chmod(outputPath, 0o600);
     return { ...metadata, path: outputPath };
   } catch {
@@ -107,21 +107,29 @@ export async function concatWheelSegments(paths, outputPath, {
   }
 }
 
+/** Adds the sound to a joined clip. The video stream is copied, and a failure leaves no partial file. */
+async function muxSound(options) {
+  const { muxWheelSound } = await import('./fast/src/sound.mjs');
+  return muxWheelSound(options);
+}
+
 /** Only deployment configuration supplies peer URLs; request bodies cannot choose an origin or frame range. */
 export function createSegmentCoordinator({
   origins, internalToken, rendererVersion, renderLocal = renderWheelVideo, fetchImpl = globalThis.fetch,
   pollIntervalMs = 15_000, sleep = abortableSleep, now = Date.now,
-  concat = concatWheelSegments, probe = probeWheelVideo,
+  concat = concatWheelSegments, probe = probeWheelVideo, mux = muxSound,
 } = {}) {
   const peers = validateSegmentOrigins(origins);
   if (typeof internalToken !== 'string' || internalToken.length < 32 || /\s/u.test(internalToken)
       || typeof rendererVersion !== 'string' || !/^[a-f0-9]{64}$/.test(rendererVersion)
       || typeof renderLocal !== 'function' || typeof fetchImpl !== 'function'
-      || typeof concat !== 'function' || typeof probe !== 'function' || typeof sleep !== 'function'
+      || typeof concat !== 'function' || typeof probe !== 'function' || typeof mux !== 'function' || typeof sleep !== 'function'
       || typeof now !== 'function' || !Number.isFinite(pollIntervalMs) || pollIntervalMs < 1) throw new Error('invalid_segment_configuration');
 
   return async function coordinate(job, options = {}) {
     if (!job?.input || typeof options.outputPath !== 'string') throw new Error('invalid_segment_job');
+    // All three segments are drawn silent, title included; the sound goes on once, after they are joined.
+    const { audio, ...silentInput } = job.input, expectedHeight = expectedVideoHeight(job.input);
     const deadlineMs = options.deadlineMs ?? 30 * 60 * 1000;
     if (!Number.isFinite(deadlineMs) || deadlineMs <= 0 || deadlineMs > 30 * 60 * 1000) throw new Error('invalid_segment_deadline');
     const maxBytes = Math.min(options.maxBytes ?? MAX_FINAL_BYTES, MAX_FINAL_BYTES);
@@ -173,7 +181,7 @@ export function createSegmentCoordinator({
           || !['queued', 'rendering', 'complete', 'failed'].includes(value.status)
           || value.rendererVersion !== rendererVersion || value.segmentIndex !== index
           || value.startFrame !== index * SEGMENT_FRAMES || value.frameCount !== SEGMENT_FRAMES
-          || value.frames !== SEGMENT_FRAMES || value.width !== 720 || value.height !== 784
+          || value.frames !== SEGMENT_FRAMES || value.width !== 720 || value.height !== expectedHeight
           || value.fps !== 30 || value.durationSeconds !== 6 || value.mime !== 'video/mp4') throw new Error('segment_protocol');
       if (value.status === 'failed') throw new Error('segment_remote_failed');
       if (value.status === 'complete' && (!Number.isSafeInteger(value.bytes) || value.bytes < 1 || value.bytes > MAX_PART_BYTES)) throw new Error('segment_size_limit');
@@ -182,7 +190,7 @@ export function createSegmentCoordinator({
 
     async function remote(index) {
       const origin = peers[index - 1];
-      const posted = await request(origin + '/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job.input) }, [200, 202]);
+      const posted = await request(origin + '/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(silentInput) }, [200, 202]);
       let state = validateSegment(await boundedJson(posted), index);
       const id = state.id;
       while (state.status !== 'complete') {
@@ -210,18 +218,23 @@ export function createSegmentCoordinator({
     try {
       check();
       tasks.push((async () => {
-        const result = await renderLocal(job, { ...options, signal, outputPath: paths[0], frameStart: 0, frameCount: SEGMENT_FRAMES, maxBytes: MAX_PART_BYTES });
+        const result = await renderLocal({ ...job, input: silentInput }, { ...options, signal, outputPath: paths[0], frameStart: 0, frameCount: SEGMENT_FRAMES, maxBytes: MAX_PART_BYTES });
         await persistResult(result, paths[0], MAX_PART_BYTES);
       })(), remote(1), remote(2));
       await Promise.all(tasks); check();
       // Chromium and its encoder are closed before additional probe processes use the small instance's RAM.
       for (const file of paths) {
-        await probe(file, { signal, frameCount: SEGMENT_FRAMES, maxBytes: MAX_PART_BYTES, ffprobePath: options.ffprobePath });
+        await probe(file, { signal, frameCount: SEGMENT_FRAMES, maxBytes: MAX_PART_BYTES, expectedHeight, ffprobePath: options.ffprobePath });
         check();
       }
-      const joined = await concat(paths, options.outputPath, { ...options, signal, maxBytes });
+      const joined = await concat(paths, options.outputPath, { ...options, signal, maxBytes, expectedHeight });
       await persistResult(joined, options.outputPath, maxBytes); check();
-      const metadata = await probe(options.outputPath, { signal, frameCount: 540, maxBytes, ffprobePath: options.ffprobePath });
+      if (audio === true) {
+        await mux({ entries: job.input.entries, winnerIndex: job.input.winnerIndex, videoPath: options.outputPath,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), ffmpegPath: options.ffmpegPath });
+        await persistResult(null, options.outputPath, maxBytes); check();
+      }
+      const metadata = await probe(options.outputPath, { signal, frameCount: 540, maxBytes, expectedHeight, expectAudio: audio === true, ffprobePath: options.ffprobePath });
       check();
       return { ...metadata, path: options.outputPath, mime: 'video/mp4', bytes: undefined, frameStart: 0, frameCount: 540, durationSeconds: 18 };
     } catch {

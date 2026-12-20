@@ -5,15 +5,15 @@ Server-side video renderer adapted from the supplied Claude wheel, using cached 
 ## Fast Railway Free deployment verified — December 20, 2026
 
 The fast CPU wheel is deployed and enabled in the bot. An actual signed eight-name
-hosted test completed in **19.698 seconds**, producing a 6,759,391-byte
-H.264/yuv420p MP4: 720×784, 30 fps, exactly 540 frames and 18 seconds.
+hosted test completed in **29.435 seconds**, producing a 7,146,031-byte
+H.264/yuv420p MP4: 720×848, 30 fps, exactly 540 frames and 18 seconds, with AAC-LC mono 48 kHz audio.
 The final frame visibly centers the saved Luna winner (index 3) under the pointer.
 The verified engine fingerprint is
-`d6dc1c840c249389130d412bb340c89db66653918b290f247d7cde24cf597c9a`.
+`dae1f69517f3e095fc7b6dae29b801cef31ef158159c39b5e13f1b839ef5e1ea`.
 The earlier browser-rendered version took over 18 minutes and is historical.
 
-The current bot polls every three seconds and allows 25 seconds total for remote
-preparation. An overdue or failed render falls back to the existing native GIF
+The current bot polls every three seconds and allows 35 seconds total for new title/audio
+preparation (existing silent deliveries retain 25 seconds). An overdue or failed render falls back to the existing native GIF
 using the same saved result. Cancellation and upload fences still apply.
 These tests used synthetic names; no live Telegram game or preview message was sent.
 
@@ -51,9 +51,18 @@ No `railway.json` is supplied: the current [Infrastructure as Code documentation
 The parent exposes:
 
 - `GET /healthz`: health and renderer version, without request data.
-- `POST /jobs`: submit `{entries:[{label:"Name"}],winnerIndex:0,roundNumber:1}` with an Ed25519 signature.
+- `POST /jobs`: submit `{entries:[{label:"Name"}],winnerIndex:0,roundNumber:1}` with an Ed25519 signature. Optional `title:"Group name"` and `audio:true` add presentation.
 - `GET /jobs/:id`: authenticated asynchronous job status.
 - `GET /jobs/:id/video`: authenticated download of the complete MP4.
+
+An optional group title adds a 64-pixel band above the wheel, producing 720×848;
+without it the output remains 720×784. Unicode text uses bundled fonts and long
+titles are fitted with an ellipsis. The wheel is never shrunk or cropped.
+Optional sound is a quiet mechanical tick at each peg release and a final chime.
+The parent adds one AAC-LC mono 48 kHz track after the silent segments join,
+copying the H.264 stream. Requests without the new fields remain silent and
+compatible with existing clients. For sound, Telegram delivery uses an inline
+video upload with streaming enabled. Telegram clients control muting.
 
 Helpers use the same job routes with their bearer credential and fixed segment role. A client cannot submit an arbitrary frame range or fetch a page for players. Matching input and renderer version reuse the corresponding cached job; full videos and the two helper roles have distinct job identities.
 
@@ -61,7 +70,7 @@ Free services sleep after 5–10 minutes without outbound packets and wake on th
 
 Jobs and video files are temporary and may disappear on sleep, restart or redeployment. The bot must retain the frozen roster and saved winner, resubmit identical input if a render job is lost, and preserve confirmed Telegram delivery IDs. Rendering and polling must happen before the Telegram upload-attempt fence; cancellation and frozen-result checks must run again after awaited remote work. A renderer failure must never choose another winner or trigger another payment.
 
-The parent allows one active full-video job and two queued jobs. The backend retains a 30-minute cleanup deadline, but the live bot uses a 25-second total preparation budget and falls back to its native wheel after that budget. Simultaneous jobs queue; they never change the saved winner or agreed terms. A cold wake or load can exceed the measured test time.
+The parent allows one active full-video job and two queued jobs. The backend retains a 30-minute cleanup deadline, but the live bot uses a 35-second total preparation budget for title/audio (25 seconds for existing silent deliveries) and falls back to its native wheel after that budget. Simultaneous jobs queue; they never change the saved winner or agreed terms. A cold wake or load can exceed the measured test time.
 
 For an operator test, run `node client.mjs ORIGIN PRIVATE_KEY_FILE sample-job.json OUTPUT_MP4`. The client signs requests locally without printing the key. Before changing any deployment, verify the complete hosted video, saved winner, memory and latency and the private bot's guarded release. The December 19 deployment passed those checks on all three Free services with their actual 1-vCPU/512,000,000-byte limits and sleeping enabled.
 

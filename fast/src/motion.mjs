@@ -80,3 +80,20 @@ export function timeline({ count, winnerIndex, startTurn = restingTurn(0, count)
   }
   return { plan: p, frames };
 }
+
+/**
+ * The times, in seconds, at which each peg slips off the tip of the pointer: the moments the wheel ticks. It uses the
+ * same motion and reach as timeline(), solved to a microsecond instead of being read off the 30 fps frames.
+ */
+export function pegReleases({ count, winnerIndex, startTurn = restingTurn(0, count) }) {
+  const p = plan(startTurn, winnerIndex, count), gap = TAU / p.pegs, reach = reachFor(gap), times = [];
+  const leave = Math.acos((PIVOT ** 2 + PEG_RING ** 2 - reach ** 2) / (2 * PIVOT * PEG_RING));       // angle past the top where a peg lets go
+  const passed = t => Math.floor((turnAt(p, t) - leave) / gap);
+  let done = passed(0);
+  for (let ms = 1; ms <= SECONDS * 1000; ms++) for (const now = passed(ms / 1000); done < now; done++) {
+    let from = (ms - 1) / 1000, to = ms / 1000;
+    for (let i = 0; i < 10; i++) { const middle = (from + to) / 2; if (passed(middle) > done) to = middle; else from = middle; }
+    times.push(to);
+  }
+  return times;
+}

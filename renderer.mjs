@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 export const RENDERER_VERSION = 'wheel-mp4-v2-cached-cpu';
-export const VIDEO = Object.freeze({ width: 720, height: 784, viewportHeight: 900, fps: 30, duration: 18 });
+export const VIDEO = Object.freeze({ width: 720, height: 784, titleHeight: 64, viewportHeight: 900, fps: 30, duration: 18 });
+
+/** 784, or 848 for a job with a title. */
+export const expectedVideoHeight = input => VIDEO.height + (input?.title === undefined ? 0 : VIDEO.titleHeight);
 
 export function wheelFrameRange(frameStart = 0, frameCount = VIDEO.fps * VIDEO.duration) {
   const totalFrames = VIDEO.fps * VIDEO.duration;
@@ -42,34 +45,41 @@ function childResult(child, { signal, maxStdout = 16_384 } = {}) {
 
 export async function probeWheelVideo(outputPath, {
   signal, frameCount = VIDEO.fps * VIDEO.duration, maxBytes = 45 * 1024 * 1024,
+  expectedHeight = VIDEO.height, expectAudio = false,
   ffprobePath = process.env.FFPROBE_PATH || 'ffprobe',
 } = {}) {
   const range = wheelFrameRange(0, frameCount);
+  if (![VIDEO.height, VIDEO.height + VIDEO.titleHeight].includes(expectedHeight)) throw new Error('invalid_video_height');
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('invalid_video_size_limit');
   checkAbort(signal);
   const info = await stat(outputPath);
   if (!info.isFile() || info.size < 1 || info.size > maxBytes) throw new Error('video_size_limit');
   const probe = spawn(ffprobePath, [
-    '-v', 'error', '-select_streams', 'v:0',
-    '-show_entries', 'stream=codec_name,pix_fmt,width,height,nb_frames,avg_frame_rate,r_frame_rate:format=duration', '-of', 'json', outputPath,
+    '-v', 'error',
+    '-show_entries', 'stream=codec_type,codec_name,profile,pix_fmt,width,height,nb_frames,avg_frame_rate,r_frame_rate,sample_rate,channels,duration:format=duration', '-of', 'json', outputPath,
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const probeTimer = setTimeout(() => probe.kill('SIGKILL'), 30_000); probeTimer.unref?.();
   let metadata;
   try { metadata = JSON.parse((await childResult(probe, { signal })).toString('utf8')); }
   finally { clearTimeout(probeTimer); }
   checkAbort(signal);
-  const video = metadata.streams?.[0], duration = Number(metadata.format?.duration);
+  const streams = Array.isArray(metadata.streams) ? metadata.streams : [], duration = Number(metadata.format?.duration);
+  const video = streams.find(stream => stream.codec_type === 'video'), audio = streams.find(stream => stream.codec_type === 'audio');
   const fps = value => {
     if (typeof value !== 'string' || !/^\d+\/[1-9]\d*$/.test(value)) return NaN;
     const [numerator, denominator] = value.split('/').map(Number);
     return numerator / denominator;
   };
   if (video?.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p'
-      || video.width !== VIDEO.width || video.height !== VIDEO.height
+      || video.width !== VIDEO.width || video.height !== expectedHeight
       || fps(video.avg_frame_rate) !== VIDEO.fps || fps(video.r_frame_rate) !== VIDEO.fps
       || Number(video.nb_frames) !== range.frameCount || !Number.isFinite(duration)
       || Math.abs(duration - range.durationSeconds) > 1 / VIDEO.fps) throw new Error('invalid_video');
-  return { bytes: info.size, width: VIDEO.width, height: VIDEO.height, fps: VIDEO.fps,
+  // Exactly the streams asked for: silent segments stay silent, and a finished clip has its sound once.
+  if (streams.length !== (expectAudio ? 2 : 1)) throw new Error('invalid_video_streams');
+  if (expectAudio && (audio?.codec_name !== 'aac' || audio.profile !== 'LC' || Number(audio.sample_rate) !== 48_000
+      || audio.channels !== 1 || !(Math.abs(Number(audio.duration) - range.durationSeconds) <= 0.005))) throw new Error('invalid_audio');
+  return { bytes: info.size, width: VIDEO.width, height: expectedHeight, audio: expectAudio, fps: VIDEO.fps,
     frameCount: range.frameCount, durationSeconds: range.durationSeconds, mime: 'video/mp4' };
 }
 
@@ -225,12 +235,15 @@ export async function renderWheelVideo(job, options = {}) {
   if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 30 * 60 * 1000) throw new Error('invalid_render_deadline');
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('invalid_video_size_limit');
   const range = wheelFrameRange(frameStart, frameCount);
+  // Only a whole clip gets sound here. Segments stay silent; the coordinator adds it once they are joined.
+  const { entries, winnerIndex, roundNumber, title } = job.input, expectedHeight = expectedVideoHeight(job.input);
+  const audio = job.input.audio === true && range.frameCount === VIDEO.fps * VIDEO.duration;
   const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(deadlineMs)]);
   signal.throwIfAborted();
   try {
     const { renderVideo } = await import('./fast/render.mjs');
-    await renderVideo({ ...job.input, outputPath, frameStart: range.frameStart, frameCount: range.frameCount, signal, ffmpegPath });
-    const metadata = await probeWheelVideo(outputPath, { signal, frameCount: range.frameCount, maxBytes, ffprobePath });
+    await renderVideo({ entries, winnerIndex, roundNumber, title, audio, outputPath, frameStart: range.frameStart, frameCount: range.frameCount, signal, ffmpegPath });
+    const metadata = await probeWheelVideo(outputPath, { signal, frameCount: range.frameCount, maxBytes, expectedHeight, expectAudio: audio, ffprobePath });
     await chmod(outputPath, 0o600);
     return { ...metadata, path: outputPath, bytes: undefined, frameStart: range.frameStart };
   } catch (error) {

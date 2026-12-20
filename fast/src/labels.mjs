@@ -11,7 +11,7 @@ export const R = 1024;
 // such as a red heart, Skia prefers the machine's own colour emoji font when there is one; ivory() keeps those legible.
 const FONTS = [['Wheel Label', 'NunitoSans'], ['Wheel Latin', 'NotoSans'], ['Wheel Arabic', 'NotoSansArabic'], ['Wheel Emoji', 'NotoEmoji'],
   ['Wheel CJK', 'NotoSansSC'], ['Wheel Hangul', 'NotoSansKR']].map(([family, file]) => ({ family, file, ranges: null }));
-const font = size => `700 ${size}px ${FONTS.map(f => `"${f.family}"`).join(', ')}, sans-serif`;
+export const font = size => `700 ${size}px ${FONTS.map(f => `"${f.family}"`).join(', ')}, sans-serif`;
 function covers(f, code) {
   if (!f.ranges) {
     const at = fileURLToPath(new URL(`../assets/fonts/${f.file}-Bold.ttf`, import.meta.url)), data = readFileSync(at);
@@ -51,7 +51,7 @@ export const missingGlyphs = label => [...new Set(label)].filter(c => !/\p{Defau
 // joins, reorders or runs right to left, so it is drawn as one whole string along the spoke.
 const SEPARATE = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Georgian}\p{Script=Ethiopic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}\p{Script=Hangul}\p{Script=Common}\p{Script=Inherited}]*$/u;
 const SHORT = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Nd}\p{P}\p{Zs}]*$/u;       // letters that leave room above and below
-const RIGHT_TO_LEFT = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
+export const RIGHT_TO_LEFT = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
 
 const SMALLEST = 12 / SCALE * R;                              // 12 px in the finished video
 
@@ -104,7 +104,7 @@ export function nameArt(labels) {
 }
 
 /** White text gives its own coverage. Colour glyphs become light and dark ivory, and even black ones stay visible. */
-function ivory(d) {
+export function ivory(d) {
   for (let i = 0; i < d.length; i += 4) {
     const a = d[i + 3];
     if (a) d[i] = d[i + 1] = d[i + 2] = Math.round(a * (0.4 + 0.6 * (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255));
